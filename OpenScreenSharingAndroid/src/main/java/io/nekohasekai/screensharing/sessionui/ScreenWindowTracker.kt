@@ -2,7 +2,6 @@ package io.nekohasekai.screensharing.sessionui
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
-import android.content.res.Configuration
 import android.graphics.Point
 import android.os.Build
 import android.os.Handler
@@ -35,6 +34,7 @@ class ScreenWindowTracker(
     var fillsScreen = false
     var obstructions = ScreenObstructions()
         private set
+    private var followsDeviceOrientation = false
     private var preferredOrientation: Int? = null
     private var awaitsRotation = false
     private val rotationRefused = Runnable {
@@ -84,7 +84,7 @@ class ScreenWindowTracker(
         val area = screenArea ?: return
         if (area.width <= 0 || area.height <= 0) return
         updateOrientation(activity)
-        val awaitsOrientation = isPhone && matchesWindow && preferredOrientation == null
+        val awaitsOrientation = isPhone && !followsDeviceOrientation && matchesWindow && preferredOrientation == null
         if (awaitsRotation || awaitsOrientation) {
             handler.removeCallbacks(reportTask)
             reportPending = false
@@ -100,6 +100,12 @@ class ScreenWindowTracker(
             reportPending = true
             handler.post(reportTask)
         }
+    }
+
+    fun setFollowsDeviceOrientation(follows: Boolean) {
+        if (follows == followsDeviceOrientation) return
+        followsDeviceOrientation = follows
+        geometryDidChange()
     }
 
     fun setPreferredOrientation(orientation: Int?) {
@@ -162,11 +168,12 @@ class ScreenWindowTracker(
         val honored = !activity.isInMultiWindowMode && !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && !isPhone)
         val orientation = when {
             !honored -> null
-            isPhone -> preferredOrientation
+            isPhone -> preferredOrientation.takeUnless { followsDeviceOrientation }
             else -> if (windowCoversScreen(activity)) ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE else null
         }
         val requested = SessionOrientation.update(activity, orientation)
-        val landscape = view.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val window = view.rootView
+        val landscape = window.width > window.height
         awaitsRotation = (requested || awaitsRotation) && orientation?.let { !SessionOrientation.allows(it, landscape) } ?: false
         if (!awaitsRotation) {
             handler.removeCallbacks(rotationRefused)

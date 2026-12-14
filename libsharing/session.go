@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,29 +24,30 @@ import (
 
 type SessionHandler interface {
 	OnStateChanged(state int32, errorCode int32, message string)
-	OnServerInfo(info *ServerInfo)
+	OnServerInfo(info ServerInfo)
 	OnServerCertificate(fingerprint string)
 
 	OnFramebufferResize(width int32, height int32)
 
-	OnFramebufferUpdate(update *FramebufferUpdate)
+	OnFramebufferUpdate(update FramebufferUpdate)
 	OnCursorImage(cursor *CursorImage)
 	OnCursorPosition(x int32, y int32)
-	OnDisplays(displays *DisplayList)
-	OnClipboard(clipboard *Clipboard)
+	OnDisplays(displays DisplayList)
+	OnClipboard(clipboard Clipboard)
 	OnClipboardProblem(kind int32, message string)
 	OnBell()
 	OnKeyboardSource(sourceID string, secureInput bool)
 
 	OnStatus(status int32)
 
-	OnPrompt(prompt *Prompt)
+	OnPrompt(prompt Prompt)
 
-	OnVideoFormat(format *VideoFormat)
-	OnVideoAccessUnit(unit *VideoAccessUnit)
-	OnAudioFormat(format *AudioFormat)
-	OnAudioPacket(packet *AudioPacket)
-	OnMicrophone(format *AudioFormat)
+	OnVideoFormat(format VideoFormat)
+	OnVideoAccessUnit(unit VideoAccessUnit)
+	OnAudioFormat(format AudioFormat)
+	OnAudioPacket(packet AudioPacket)
+	OnMicrophoneOpened(format AudioFormat)
+	OnMicrophoneClosed()
 
 	OnMediaStopped(errorCode int32, message string)
 
@@ -63,18 +65,23 @@ type Session struct {
 	options SessionOptions
 	handler SessionHandler
 
-	access        sync.Mutex
-	remote        remote
-	cancel        context.CancelFunc
-	resizing      bool
-	attached      *bgra.Image
-	prompts       map[int64]chan int32
-	nextPrompt    int64
-	ending        bool
-	disconnecting bool
-	finished      bool
-	setup         sessionSetup
+	access          sync.Mutex
+	remote          remote
+	cancel          context.CancelFunc
+	resizing        bool
+	attached        *bgra.Image
+	prompts         map[int64]chan int32
+	nextPrompt      int64
+	ending          bool
+	disconnecting   bool
+	finished        bool
+	takenOver       bool
+	highPerformance *mediaEvents
+	peerMessages    []uint32
+	setup           sessionSetup
 
+	done             chan struct{}
+	doneOnce         sync.Once
 	displayRequested chan struct{}
 
 	resizeWidth  int
@@ -100,14 +107,20 @@ func NewSession(options *SessionOptions, handler SessionHandler) (*Session, erro
 	if options.UpdateRate < 0 {
 		return nil, E.New("invalid update rate ", options.UpdateRate, "; it must not be negative")
 	}
-	return &Session{options: *options, handler: handler, prompts: make(map[int64]chan int32), displayRequested: make(chan struct{})}, nil
+	return &Session{
+		options:          *options,
+		handler:          handler,
+		prompts:          make(map[int64]chan int32),
+		done:             make(chan struct{}),
+		displayRequested: make(chan struct{}),
+	}, nil
 }
 
 type remote interface {
 	Run() error
 	Close() error
 	Abort() error
-	serverInfo() *ServerInfo
+	serverInfo() ServerInfo
 	statistics(statistics *Statistics)
 	apply(setup sessionSetup)
 	setVisible(visible bool) error
@@ -122,10 +135,10 @@ type remote interface {
 	SendKey(keysym uint32, down bool) error
 	SendKeyCode(keyCode uint16, keyboardType int32, keysym uint32, down bool) error
 	SendText(text string) error
-	SendTouches(touches []rdp.Touch) error
+	SendTouches(touches []Touch) error
 
-	SetClipboard(clipboard *Clipboard) error
-	PasteClipboard(clipboard *Clipboard) error
+	SetClipboard(clipboard Clipboard) error
+	PasteClipboard(clipboard Clipboard) error
 	SetSharedClipboard(enabled bool) error
 	RequestClipboard() error
 }
@@ -135,7 +148,7 @@ type rfbRemote struct {
 	session *Session
 }
 
-func (r rfbRemote) serverInfo() *ServerInfo {
+func (r rfbRemote) serverInfo() ServerInfo {
 	info := newServerInfo(r.Info(), r.session.options.Platform)
 	width, height := r.FramebufferSize()
 	info.Width, info.Height = int32(width), int32(height)
@@ -165,9 +178,9 @@ func (r rfbRemote) apply(setup sessionSetup) {
 		}
 	}
 	if setup.highPerformance != nil && info.SupportsHighPerformance && r.MediaStream() == nil {
-		err := r.StartMediaStream(*setup.highPerformance, &mediaEvents{session: r.session})
+		err := r.session.startMediaStream(r.Client, *setup.highPerformance)
 		if err != nil {
-			r.session.handler.OnMediaStopped(classifyMediaError(err), err.Error())
+			r.session.handler.OnMediaStopped(classifyMediaError(err))
 		}
 	}
 	if setup.updateRate != nil {
@@ -194,17 +207,17 @@ func (r rfbRemote) SendKeyCode(keyCode uint16, keyboardType int32, keysym uint32
 	return r.Client.SendKeyCode(keyCode, rfb.KeyboardType(keyboardType), keysym, down)
 }
 
-func (r rfbRemote) SendTouches(touches []rdp.Touch) error {
-	return r.Client.SendTouches(common.Map(touches, func(touch rdp.Touch) rfb.Touch {
-		return rfb.Touch{ID: touch.ID, Phase: rfb.TouchPhase(touch.Phase), X: touch.X, Y: touch.Y}
+func (r rfbRemote) SendTouches(touches []Touch) error {
+	return r.Client.SendTouches(common.Map(touches, func(touch Touch) rfb.Touch {
+		return rfb.Touch{ID: touch.ID, Phase: rfb.TouchPhase(touch.Phase), X: int(touch.X), Y: int(touch.Y)}
 	}))
 }
 
-func (r rfbRemote) SetClipboard(clipboard *Clipboard) error {
+func (r rfbRemote) SetClipboard(clipboard Clipboard) error {
 	return r.Client.SetClipboard(clipboard.toRFB())
 }
 
-func (r rfbRemote) PasteClipboard(clipboard *Clipboard) error {
+func (r rfbRemote) PasteClipboard(clipboard Clipboard) error {
 	return r.Paste(clipboard.toRFB(), r.serverInfo().Platform == PlatformMac)
 }
 
@@ -232,7 +245,9 @@ func (s *Session) Connect() error {
 			return width, height, scale, nil
 		}
 		dial = func(ctx context.Context) (remote, error) {
-			client, err := rdp.Dial(ctx, options, &rdpSessionEvents{session: s})
+			dialOptions := options
+			dialOptions.Address = net.JoinHostPort(resolveDialHost(ctx, s.options.Host), strconv.Itoa(int(s.options.Port)))
+			client, err := rdp.Dial(ctx, dialOptions, &rdpSessionEvents{session: s})
 			if err != nil {
 				return nil, err
 			}
@@ -244,7 +259,9 @@ func (s *Session) Connect() error {
 			return err
 		}
 		dial = func(ctx context.Context) (remote, error) {
-			options.Prepare = func(client *rfb.Client) error {
+			dialOptions := options
+			dialOptions.Address = net.JoinHostPort(resolveDialHost(ctx, s.options.Host), strconv.Itoa(int(s.options.Port)))
+			dialOptions.Prepare = func(client *rfb.Client) error {
 				connected := rfbRemote{Client: client, session: s}
 				if connected.serverInfo().SupportsVirtualDisplay {
 					err := s.waitForDisplay(ctx)
@@ -255,7 +272,7 @@ func (s *Session) Connect() error {
 				connected.apply(s.takeSetup())
 				return nil
 			}
-			client, err := rfb.Dial(ctx, options, &sessionEvents{session: s})
+			client, err := rfb.Dial(ctx, dialOptions, &sessionEvents{session: s})
 			if err != nil {
 				return nil, err
 			}
@@ -278,9 +295,9 @@ func rfbOptions(o *SessionOptions, seen func(fingerprint string)) (rfb.Options, 
 		Password:             o.Password,
 		ClientName:           o.ClientName,
 		AllowUnverifiedLogin: o.AllowUnverifiedLogin,
-		VerifyServerKey: func(fingerprint string) error {
+		VerifyServerKey: func(fingerprint string, authenticated bool) error {
 			seen(fingerprint)
-			if trusted != "" && !strings.EqualFold(fingerprint, trusted) {
+			if !authenticated && trusted != "" && !strings.EqualFold(fingerprint, trusted) {
 				return E.Extend(rfb.ErrServerKeyChanged, "fingerprint ", fingerprint, " is not the trusted ", trusted)
 			}
 			return nil
@@ -289,22 +306,21 @@ func rfbOptions(o *SessionOptions, seen func(fingerprint string)) (rfb.Options, 
 		Mode:                rfb.Mode(o.Mode),
 		Clipboard:           o.SharedClipboard,
 		DecoderMaxPixelRate: o.DecoderMaxPixelRate,
-		MaximumFrameRate:    int(o.MaximumFrameRate),
 		AutomaticUpdates:    true,
 		UpdateInterval:      updateInterval(o.UpdateRate),
 		Logger:              newLogger(),
 	}
 	switch o.LoginType {
 	case LoginAccount:
-		options.SecurityTypes = rfb.AccountSecurityTypes(o.Host)
+		options.Methods = rfb.AccountMethods(o.Host)
 	case LoginRequestControl:
-		options.SecurityTypes = rfb.SecurityAskPermission
+		options.Methods = rfb.AskPermissionMethods
 	case LoginRequestObserve:
-		options.SecurityTypes = rfb.SecurityObserveRequest
+		options.Methods = rfb.ObserveRequestMethods
 	case LoginVNCPassword:
-		options.SecurityTypes = []rfb.SecurityType{rfb.SecurityVNCPassword}
+		options.Methods = rfb.PasswordMethods
 	case LoginNone:
-		options.SecurityTypes = []rfb.SecurityType{rfb.SecurityNone}
+		options.Methods = rfb.NoPasswordMethods
 	default:
 		return options, E.New("unknown login type ", o.LoginType)
 	}
@@ -313,11 +329,6 @@ func rfbOptions(o *SessionOptions, seen func(fingerprint string)) (rfb.Options, 
 	}
 	if options.Mode < rfb.ModeObserve || options.Mode > rfb.ModeExclusiveControl {
 		return options, E.New("unknown mode ", o.Mode, "; it must be ", ModeObserve, " to ", ModeExclusiveControl)
-	}
-	switch options.MaximumFrameRate {
-	case 0, 30, 60:
-	default:
-		return options, E.New("unsupported maximum frame rate ", o.MaximumFrameRate, "; it must be 0, 30 or 60")
 	}
 	return options, nil
 }
@@ -347,7 +358,7 @@ func (s *Session) run(ctx context.Context, dial func(ctx context.Context) (remot
 	s.handler.OnStateChanged(StateConnected, ErrorNone, "")
 	err = connected.Run()
 	if ctx.Err() != nil {
-		if code, _ := classifyError(err); code == ErrorNone || code == ErrorNetwork || code == ErrorProtocol {
+		if code := errorCode(err); code == ErrorNone || code == ErrorNetwork || code == ErrorProtocol {
 			err = context.Canceled
 		}
 	}
@@ -412,6 +423,12 @@ func (s *Session) takeSetup() sessionSetup {
 	return setup
 }
 
+func (s *Session) closeDone() {
+	s.doneOnce.Do(func() {
+		close(s.done)
+	})
+}
+
 func (s *Session) finish(err error) {
 	s.access.Lock()
 	s.finished = true
@@ -419,47 +436,71 @@ func (s *Session) finish(err error) {
 	s.remote = nil
 	s.attached = nil
 	s.cancelPromptsLocked()
+	takenOver := s.takenOver
 	s.access.Unlock()
+	s.closeDone()
 	code, message := classifyError(err)
-	if s.ending && (code == ErrorNetwork || code == ErrorProtocol) {
+	switch {
+	case takenOver:
+		code, message = ErrorTakenOver, ""
+	case s.ending && (code == ErrorNetwork || code == ErrorProtocol):
 		code, message = ErrorSessionEnded, ""
 	}
 	s.handler.OnStateChanged(StateDisconnected, code, message)
 }
 
+var errorsDescribedByCode = []error{
+	rfb.ErrAuthenticationFailed,
+	rdp.ErrAuthenticationFailed,
+	rfb.ErrPermissionDenied,
+	rdp.ErrRemoteLogonDenied,
+	rdp.ErrSessionEnded,
+	rdp.ErrSessionReplaced,
+}
+
 func classifyError(err error) (int32, string) {
+	code := errorCode(err)
+	if err == nil || code == ErrorHostNotFound || code == ErrorOwnScreen || slices.Contains(errorsDescribedByCode, err) {
+		return code, ""
+	}
+	return code, err.Error()
+}
+
+func errorCode(err error) int32 {
 	var ownScreen *ownScreenError
 	switch {
 	case err == nil:
-		return ErrorNone, ""
+		return ErrorNone
 	case E.IsMulti(err, context.Canceled, rfb.ErrSessionCancelled):
-		return ErrorCancelled, err.Error()
+		return ErrorCancelled
 	case E.IsMulti(err, rfb.ErrAuthenticationFailed, rdp.ErrAuthenticationFailed):
-		return ErrorAuthentication, err.Error()
+		return ErrorAuthentication
 	case E.IsMulti(err, rfb.ErrPermissionDenied, rdp.ErrRemoteLogonDenied):
-		return ErrorPermissionDenied, err.Error()
+		return ErrorPermissionDenied
 	case E.IsMulti(err, rfb.ErrUnsupportedServer, rdp.ErrNotRDP, rdp.ErrUnsupportedSecurity):
-		return ErrorUnsupportedServer, err.Error()
+		return ErrorUnsupportedServer
 	case errors.Is(err, rfb.ErrUnverifiedServer):
-		return ErrorUnverifiedServer, err.Error()
+		return ErrorUnverifiedServer
 	case E.IsMulti(err, rdp.ErrCertificateChanged, rfb.ErrServerKeyChanged):
-		return ErrorCertificateChanged, err.Error()
-	case E.IsMulti(err, rdp.ErrSessionEnded, rdp.ErrSessionReplaced):
-		return ErrorSessionEnded, err.Error()
+		return ErrorCertificateChanged
+	case errors.Is(err, rdp.ErrSessionEnded):
+		return ErrorSessionEnded
+	case errors.Is(err, rdp.ErrSessionReplaced):
+		return ErrorTakenOver
 	case errors.As(err, &ownScreen):
-		return ErrorOwnScreen, err.Error()
+		return ErrorOwnScreen
 	case E.IsMulti(err, io.EOF, io.ErrUnexpectedEOF):
-		return ErrorNetwork, err.Error()
+		return ErrorNetwork
 	}
 	var dnsError *net.DNSError
 	if errors.As(err, &dnsError) && dnsError.IsNotFound {
-		return ErrorHostNotFound, err.Error()
+		return ErrorHostNotFound
 	}
 	var networkError net.Error
 	if errors.As(err, &networkError) {
-		return ErrorNetwork, err.Error()
+		return ErrorNetwork
 	}
-	return ErrorProtocol, err.Error()
+	return ErrorProtocol
 }
 
 func (s *Session) cancelPromptsLocked() {
@@ -479,6 +520,7 @@ func (s *Session) Disconnect() {
 	cancel, connected := s.cancel, s.remote
 	s.cancelPromptsLocked()
 	s.access.Unlock()
+	s.closeDone()
 	if connected != nil {
 		go connected.Close()
 	} else if cancel != nil {
@@ -494,6 +536,7 @@ func (s *Session) Abort() {
 	cancel, connected := s.cancel, s.remote
 	s.cancelPromptsLocked()
 	s.access.Unlock()
+	s.closeDone()
 	if cancel != nil {
 		cancel()
 	}
@@ -609,20 +652,19 @@ const (
 	TouchPhaseCancelled = int32(rdp.TouchCancelled)
 )
 
-type TouchFrame struct {
-	touches []rdp.Touch
+type Touch struct {
+	ID    int64
+	Phase int32
+	X     int32
+	Y     int32
 }
 
-func (f *TouchFrame) Add(id int64, phase int32, x int32, y int32) {
-	f.touches = append(f.touches, rdp.Touch{ID: id, Phase: rdp.TouchPhase(phase), X: int(x), Y: int(y)})
-}
-
-func (s *Session) SendTouches(frame *TouchFrame) error {
+func (s *Session) SendTouches(touches []Touch) error {
 	client, err := s.connectedRemote()
 	if err != nil {
 		return err
 	}
-	return client.SendTouches(frame.touches)
+	return client.SendTouches(touches)
 }
 
 func (s *Session) SendText(text string) error {
@@ -641,7 +683,7 @@ func (s *Session) PasteText(text string) error {
 	return client.PasteText(text)
 }
 
-func (s *Session) PasteClipboard(clipboard *Clipboard) error {
+func (s *Session) PasteClipboard(clipboard Clipboard) error {
 	client, err := s.connectedRemote()
 	if err != nil {
 		return err
@@ -649,7 +691,7 @@ func (s *Session) PasteClipboard(clipboard *Clipboard) error {
 	return client.PasteClipboard(clipboard)
 }
 
-func (s *Session) SetClipboard(clipboard *Clipboard) error {
+func (s *Session) SetClipboard(clipboard Clipboard) error {
 	client, err := s.connectedRemote()
 	if err != nil {
 		return err
@@ -879,7 +921,7 @@ func (e *sessionEvents) FramebufferUpdated(update rfb.Update) {
 		e.session.pictureEncoding.Store(int64(largest.Encoding) + 1)
 	}
 	dirty := update.Dirty
-	e.session.handler.OnFramebufferUpdate(&FramebufferUpdate{X: int32(dirty.X), Y: int32(dirty.Y), Width: int32(dirty.Width), Height: int32(dirty.Height)})
+	e.session.handler.OnFramebufferUpdate(FramebufferUpdate{X: int32(dirty.X), Y: int32(dirty.Y), Width: int32(dirty.Width), Height: int32(dirty.Height)})
 }
 
 func (e *sessionEvents) CursorChanged(cursor *rfb.Cursor) {
@@ -946,7 +988,12 @@ func (e *sessionEvents) RemoteDragChanged(drag *rfb.RemoteDrag) {
 		e.session.handler.OnRemoteDrag(nil)
 		return
 	}
-	e.session.handler.OnRemoteDrag(&RemoteDrag{Image: drag.Image, items: drag.Items})
+	e.session.handler.OnRemoteDrag(&RemoteDrag{
+		Image: drag.Image,
+		Items: common.Map(drag.Items, func(item rfb.RemoteDragItem) RemoteDragItem {
+			return RemoteDragItem(item)
+		}),
+	})
 }
 
 func (e *sessionEvents) DropDestinationReceived(id uint32, path string) {
@@ -955,7 +1002,7 @@ func (e *sessionEvents) DropDestinationReceived(id uint32, path string) {
 
 func (e *sessionEvents) ChooseSession(request rfb.SessionRequest) (rfb.SessionChoice, error) {
 	s := e.session
-	prompt := &Prompt{ConsoleUser: request.ConsoleUser}
+	prompt := Prompt{ConsoleUser: request.ConsoleUser}
 	for _, choice := range request.Choices {
 		switch choice {
 		case rfb.SessionShareConsole:
@@ -966,6 +1013,10 @@ func (e *sessionEvents) ChooseSession(request rfb.SessionRequest) (rfb.SessionCh
 	}
 	answer := make(chan int32, 1)
 	s.access.Lock()
+	if s.disconnecting {
+		s.access.Unlock()
+		return rfb.SessionCancel, rfb.ErrSessionCancelled
+	}
 	s.nextPrompt++
 	prompt.PromptID = s.nextPrompt
 	s.prompts[prompt.PromptID] = answer

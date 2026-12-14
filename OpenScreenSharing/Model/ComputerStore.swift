@@ -7,6 +7,7 @@ struct StoredComputer {
     var password: String?
     var memory: SessionMemory
     var networkConfiguration: NetworkConfiguration
+    var endpoints: [ComputerEndpoint]
     var device: DeviceInfo?
     var usesHighPerformance: Bool
     var keyboardSources: [String]
@@ -41,6 +42,13 @@ final class ComputerStore {
     static let shared = ComputerStore()
 
     private(set) var computers: [Computer] = []
+
+    var orderedComputers: [Computer] {
+        let positions = Dictionary(AppSettings.shared.computerOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        return computers.enumerated()
+            .sorted { (positions[$0.element.id] ?? .max, $0.offset) < (positions[$1.element.id] ?? .max, $1.offset) }
+            .map(\.element)
+    }
     private let database = AppDatabase.shared
     @PerceptionIgnored private var observation: AnyDatabaseCancellable?
 
@@ -48,7 +56,7 @@ final class ComputerStore {
         observation = ValueObservation
             .tracking { try Computer.order(Column("createdAt")).fetchAll($0) }
             .start(in: database, scheduling: .immediate) { error in
-                StorageNotice.shared.report("Couldn’t Load Connections", error: error)
+                StorageNotice.shared.report(String(localized: "Load Failed"), error: error)
             } onChange: { [weak self] computers in
                 self?.computers = computers
             }
@@ -58,7 +66,7 @@ final class ComputerStore {
         do {
             return try database.read { try Computer.fetchOne($0, key: id) }
         } catch {
-            StorageNotice.shared.report("Couldn’t Load Connections", error: error)
+            StorageNotice.shared.report(String(localized: "Load Failed"), error: error)
             return nil
         }
     }
@@ -70,6 +78,7 @@ final class ComputerStore {
             password: computer.authenticates ? computer.password : nil,
             memory: computer.memory,
             networkConfiguration: computer.networkConfiguration,
+            endpoints: computer.endpoints,
             device: computer.model.isEmpty ? nil : DeviceInfo(model: computer.model, enclosureColor: computer.enclosureColor),
             usesHighPerformance: computer.usesHighPerformance,
             keyboardSources: computer.keyboardSources,
@@ -81,7 +90,7 @@ final class ComputerStore {
         do {
             return try database.read { try Self.computer(in: $0, at: address, remoteProtocol: remoteProtocol, username: username) }
         } catch {
-            StorageNotice.shared.report("Couldn’t Load Connections", error: error)
+            StorageNotice.shared.report(String(localized: "Load Failed"), error: error)
             return nil
         }
     }
@@ -90,7 +99,7 @@ final class ComputerStore {
         -> Computer?
     {
         let computers = try Computer.order(Column("createdAt")).fetchAll(db).filter {
-            $0.remoteProtocol == remoteProtocol && $0.address.matches(address)
+            $0.remoteProtocol == remoteProtocol && $0.endpoints.contains { $0.address.matches(address) }
         }
         guard let username else { return computers.first }
         return computers.first { $0.username == username } ?? computers.first { $0.username.isEmpty }
@@ -163,13 +172,6 @@ final class ComputerStore {
 
     func setTrustedFingerprint(_ fingerprint: String, for id: UUID) throws {
         try update(id) { $0.trustedFingerprint = fingerprint }
-    }
-
-    func setNetworkAddress(host: String, lanAddress: String, for id: UUID) throws {
-        try update(id) { computer in
-            computer.host = host
-            computer.lanAddress = lanAddress
-        }
     }
 
     func setThumbnail(_ thumbnail: Data, for id: UUID) throws {

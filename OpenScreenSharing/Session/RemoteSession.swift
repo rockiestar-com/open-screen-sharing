@@ -85,7 +85,8 @@ nonisolated struct SessionFailure: Error, Equatable, Sendable {
         case unsupported
         case certificateChanged(fingerprint: String)
         case unverifiedServer
-        case highPerformance(MediaFailure.Kind)
+        case highPerformance(MediaFailure.Kind, started: Bool)
+        case takenOver
         case drawingFailed
         case ended
         case other
@@ -288,6 +289,7 @@ nonisolated struct SessionConfiguration: Sendable {
     var networkConfiguration = NetworkConfiguration()
     var keepsAlive = false
     var disablesUDP = false
+    var cacheName = ""
 }
 
 nonisolated struct SessionInfo: Equatable, Sendable {

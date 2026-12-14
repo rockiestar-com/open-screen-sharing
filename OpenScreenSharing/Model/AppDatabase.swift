@@ -1,6 +1,9 @@
 import Foundation
 import GRDB
 import os
+#if os(iOS)
+import UIKit
+#endif
 
 enum AppDatabase {
     private static let url: URL = {
@@ -65,7 +68,11 @@ enum AppDatabase {
 
     static let migrator: DatabaseMigrator = {
         var migrator = DatabaseMigrator()
-        let usesNativeTouch = SessionMemory.defaultUsesNativeTouch
+        #if os(iOS)
+        let usesNativeTouch = UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        let usesNativeTouch = false
+        #endif
         migrator.registerMigration("1.0.0", migrate: createTables)
         migrator.registerMigration("1.0.2") { db in
             try db.alter(table: "computers") { t in
@@ -103,11 +110,24 @@ enum AppDatabase {
                     arguments: [JSONSerialization.data(withJSONObject: mappings), name])
             }
         }
-        // Named 1.0.3 because devices already applied it under that identifier.
-        migrator.registerMigration("1.0.3") { db in
+        migrator.registerMigration("1.0.8") { db in
             try db.alter(table: "computers") { t in
-                t.add(column: "lanAddress", .text).notNull().defaults(to: "")
-                t.add(column: "prefersLANAddress", .boolean).notNull().defaults(to: false)
+                t.add(column: "reversesScrolling", .boolean).notNull().defaults(to: false)
+            }
+            #if os(macOS)
+            try db.execute(sql: "UPDATE computers SET usesNativeTouch = 1")
+            #endif
+        }
+        migrator.registerMigration("1.0.9") { db in
+            try db.alter(table: "computers") { t in
+                t.add(column: "internetHighDefinition", .boolean).notNull().defaults(to: false)
+                t.add(column: "internetBandwidthMbps", .integer).notNull().defaults(to: NetworkConfiguration.defaultBandwidthMbps)
+                t.drop(column: "internetMaximumFrameRate")
+            }
+        }
+        migrator.registerMigration("1.0.10") { db in
+            try db.alter(table: "computers") { t in
+                t.add(column: "additionalEndpoints", .text).notNull().defaults(to: "[]")
             }
         }
         return migrator

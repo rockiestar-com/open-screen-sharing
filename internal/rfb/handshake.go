@@ -3,14 +3,19 @@ package rfb
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nekohasekai/open-screen-sharing/internal/gss"
+	"github.com/nekohasekai/open-screen-sharing/internal/outbox"
 	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
 )
@@ -67,16 +72,69 @@ func (s *ServerInfo) MaximumVirtualDisplays() int {
 }
 
 type handshake struct {
-	ctx          context.Context
-	conn         net.Conn
-	stream       *stream
-	options      *Options
-	logger       *slog.Logger
-	info         ServerInfo
-	securityType SecurityType
-	wrapKey      []byte
-	kerberos     *gss.Initiator
-	selected     func(SecurityType)
+	ctx       context.Context
+	conn      net.Conn
+	stream    *stream
+	writer    *outbox.Writer
+	options   *Options
+	logger    *slog.Logger
+	info      ServerInfo
+	method    Method
+	preferred []Method
+	fallback  *securityFallback
+	wrapKey   []byte
+	kerberos  *gss.Initiator
+	selected  func(SecurityType)
+}
+
+// screensharingd removes a viewer about 200 ms after a login check closes its connection. On macOS 27
+// ScreenSharingLiveActivityAgent then ends its Live Activity, takes that end for a request to disconnect
+// every viewer and passes it on; screensharingd closes all connections open at that moment and, if there
+// was any, closes new ones without a greeting for 480 ticks of 1/60 s (ScreenSharingLiveActivityAgent,
+// macOS 27.3 26C5047e, "Handling disconnect all request from Live Activity" 5 to 12 ms after
+// screensharingd's "Remove viewer"; screensharingd 756.36.5.2, macOS 27.0.1 26A434,
+// UUID 44908B06-F788-3822-ABC4-2285001F6A8D, sub_100007ab8 0x100007bdc..0x100007bf4,
+// sub_10002fcb4 0x10002fd14..0x10002fdb0).
+const loginCheckRemoval = time.Second
+
+var loginCheckClosed atomic.Int64
+
+func connect(ctx context.Context, options *Options, logger *slog.Logger, attempt func(h *handshake) error) error {
+	select {
+	case <-time.After(time.Until(time.Unix(0, loginCheckClosed.Load()).Add(loginCheckRemoval))):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	dialer := net.Dialer{
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     5 * time.Second,
+			Interval: 5 * time.Second,
+			Count:    3,
+		},
+	}
+	var fallback securityFallback
+	for {
+		conn, err := dialer.DialContext(ctx, "tcp", options.Address)
+		if err != nil {
+			return err
+		}
+		stop := context.AfterFunc(ctx, func() {
+			conn.Close()
+		})
+		err = attempt(&handshake{ctx: ctx, conn: conn, stream: newStream(conn), writer: outbox.NewWriter(conn), options: options, logger: logger, fallback: &fallback})
+		if !stop() {
+			err = E.Errors(ctx.Err(), err)
+		}
+		if err == nil {
+			return nil
+		}
+		conn.Close()
+		if !errors.Is(err, errSecurityFallback) || ctx.Err() != nil {
+			return err
+		}
+		logger.Debug("retry with another security type", "error", err)
+	}
 }
 
 func (h *handshake) negotiateVersion() error {
@@ -102,7 +160,7 @@ func (h *handshake) negotiateVersion() error {
 	default:
 		client = ProtocolVersion{3, 3}
 	}
-	_, err = fmt.Fprintf(h.conn, "RFB %s\n", client)
+	err = h.writer.Write([][]byte{fmt.Appendf(nil, "RFB %s\n", client)})
 	if err != nil {
 		return err
 	}
@@ -154,38 +212,47 @@ func (h *handshake) readSecurityTypes() error {
 }
 
 func (h *handshake) authenticate() error {
-	preferred := h.options.SecurityTypes
+	preferred := h.options.Methods
 	if len(preferred) == 0 {
 		host, _, _ := net.SplitHostPort(h.options.Address)
-		preferred = AccountSecurityTypes(host)
+		preferred = AccountMethods(host)
 	}
+	h.preferred = common.Filter(preferred, func(method Method) bool {
+		return !slices.Contains(h.fallback.excluded, method)
+	})
 	err := h.readSecurityTypes()
 	if err != nil {
 		return err
 	}
-	h.securityType, err = h.chooseSecurityType(preferred)
+	h.method, err = h.chooseSecurityType()
 	if h.kerberos != nil {
 		defer h.kerberos.Close()
 	}
 	if err != nil {
 		return err
 	}
-	if h.info.Version.Minor != 3 && h.securityType != SecurityAppleRSA && h.securityType != SecurityAppleSRP {
-		_, err = h.conn.Write([]byte{byte(h.securityType)})
+	h.info.SecurityType = carrier(h.method.Type)
+	if h.info.Version.Minor != 3 && h.info.SecurityType != SecurityAppleRSA && h.info.SecurityType != SecurityAppleSRP {
+		err = h.writer.Write([][]byte{{byte(h.info.SecurityType)}})
 		if err != nil {
 			return err
 		}
 	}
-	h.info.SecurityType = h.securityType
-	h.logger.Debug("security", "offered", h.info.SecurityTypes, "selected", h.securityType)
+	h.logger.Debug("security", "offered", h.info.SecurityTypes, "selected", h.info.SecurityType)
+	if h.info.SecurityType == SecurityVeNCrypt {
+		h.method, err = h.chooseVeNCryptSubtype()
+		if err != nil {
+			return E.Cause(err, "authenticate with ", h.info.SecurityType)
+		}
+	}
 	if h.selected != nil {
-		h.selected(h.securityType)
+		h.selected(h.method.Type)
 	}
-	h.wrapKey, err = authenticators[h.securityType](h)
+	h.wrapKey, err = authenticators[h.method.Type](h)
 	if err != nil {
-		return E.Cause(err, "authenticate with ", h.securityType)
+		return E.Cause(err, "authenticate with ", h.info.SecurityType)
 	}
-	if h.securityType == SecurityNone && h.info.Version.Minor < 8 {
+	if h.method.Type == SecurityNone && h.info.Version.Minor < 8 {
 		return nil
 	}
 	result, err := h.stream.u32()
@@ -200,11 +267,18 @@ func (h *handshake) securityResult(result uint32) error {
 		return nil
 	}
 	cause := ErrAuthenticationFailed
-	if h.securityType == SecurityAskControl || h.securityType == SecurityAskObserve {
+	if h.method.Type == SecurityAskControl || h.method.Type == SecurityAskObserve {
 		cause = ErrPermissionDenied
 	}
 	if h.info.Version.Minor == 8 {
-		return E.Cause1(cause, h.readReason())
+		reason := h.readReason()
+		if reason.Error() == "" {
+			return cause
+		}
+		return E.Cause1(cause, reason)
+	}
+	if result == 1 {
+		return cause
 	}
 	return E.Extend(cause, "result ", result)
 }
@@ -217,7 +291,7 @@ func (h *handshake) initialize() error {
 		// _RFBAuthenticateCore 0x1cc1407fc, 0x1cc1408b0, 0x1cc140998..0x1cc1409a4).
 		clientInit = 0xc1
 	}
-	_, err := h.conn.Write([]byte{clientInit})
+	err := h.writer.Write([][]byte{{clientInit}})
 	if err != nil {
 		return err
 	}

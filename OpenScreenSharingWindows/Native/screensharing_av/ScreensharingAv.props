@@ -1,0 +1,20 @@
+<Project>
+  <Target Name="_ScreensharingAvNative" BeforeTargets="AssignTargetPaths;GetCopyToOutputDirectoryItems">
+    <PropertyGroup>
+      <_ScreensharingAvRid Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.Contains('arm64'))">win-arm64</_ScreensharingAvRid>
+      <_ScreensharingAvRid Condition="'$(_ScreensharingAvRid)' == '' and '$(RuntimeIdentifier)' != '' and ($(RuntimeIdentifier.Contains('x64')) or $(RuntimeIdentifier.Contains('amd64')))">win-x64</_ScreensharingAvRid>
+      <_ScreensharingAvRid Condition="'$(_ScreensharingAvRid)' == '' and '$(PlatformTarget)' == 'ARM64'">win-arm64</_ScreensharingAvRid>
+      <_ScreensharingAvRid Condition="'$(_ScreensharingAvRid)' == '' and '$(PlatformTarget)' == 'x64'">win-x64</_ScreensharingAvRid>
+      <_ScreensharingAvRid Condition="'$(_ScreensharingAvRid)' == '' and '$(Platform)' == 'ARM64'">win-arm64</_ScreensharingAvRid>
+      <_ScreensharingAvRid Condition="'$(_ScreensharingAvRid)' == '' and '$(Platform)' == 'x64'">win-x64</_ScreensharingAvRid>
+      <_ScreensharingAvRid Condition="'$(_ScreensharingAvRid)' == '' and (('$(NETCoreSdkRuntimeIdentifier)' != '' and $(NETCoreSdkRuntimeIdentifier.Contains('arm64'))) or '$(PROCESSOR_ARCHITECTURE)' == 'ARM64')">win-arm64</_ScreensharingAvRid>
+      <_ScreensharingAvRid Condition="'$(_ScreensharingAvRid)' == ''">win-x64</_ScreensharingAvRid>
+      <_ScreensharingNativeDir>$(MSBuildThisFileDirectory)runtimes\$(_ScreensharingAvRid)\native</_ScreensharingNativeDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ScreensharingNativeDll Include="$(_ScreensharingNativeDir)\screensharing_av.dll;$(_ScreensharingNativeDir)\OpenScreenSharing_wer.dll" />
+      <ContentWithTargetPath Include="@(_ScreensharingNativeDll)" TargetPath="%(_ScreensharingNativeDll.Filename)%(_ScreensharingNativeDll.Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(_ScreensharingNativeDll.Identity)')" Text="%(_ScreensharingNativeDll.Identity) does not exist; run make av_windows." />
+  </Target>
+</Project>

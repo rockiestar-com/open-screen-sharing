@@ -23,7 +23,7 @@ enum ShortcutGroup: CaseIterable, Identifiable {
     }
 
     var actions: [ShortcutAction] {
-        ShortcutAction.allCases.filter { $0.group == self }
+        ShortcutAction.allCases.filter { $0.group == self && $0.isOffered }
     }
 }
 
@@ -31,7 +31,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case newConnection, disconnect
     case syncClipboard, receiveClipboard, sendClipboard
     #if os(macOS)
-    case viewAsIcons, viewAsList
+    case viewAsIcons, viewAsList, fullScreen
     #endif
     case zoomMode, actualSize
     case display1, display2, display3, display4, display5, display6, display7, display8, allDisplays
@@ -86,6 +86,13 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         }
     }
 
+    var isOffered: Bool {
+        #if os(macOS)
+        if self == .fullScreen { return AppSettings.offersFullScreen }
+        #endif
+        return true
+    }
+
     var title: String {
         switch self {
         case .newConnection: return String(localized: "New Connection")
@@ -96,6 +103,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         #if os(macOS)
         case .viewAsIcons: return String(localized: "View as Icons")
         case .viewAsList: return String(localized: "View as List")
+        case .fullScreen: return String(localized: "Full Screen")
         #endif
         case .zoomMode: return String(localized: "Zoom Mode")
         case .actualSize: return String(localized: "Zoom to Fit / Actual Size")
@@ -480,6 +488,8 @@ final class KeyShortcuts {
     static let shared = KeyShortcuts()
 
     private static let key = "keyboardShortcuts"
+    private static let automaticMappingKey = "pcAutomaticMapping"
+    private static let modifierMappingsKey = "pcModifierMappings"
 
     private static func mappingsKey(_ target: MappingTarget) -> String {
         switch target {
@@ -490,6 +500,16 @@ final class KeyShortcuts {
 
     private var assigned: [String: KeyShortcut]
     private var mappings: [MappingTarget: [KeyMapping]]
+    private var modifierMappings: [ModifierKey: ModifierKey]
+    var automaticMapping: Bool {
+        didSet {
+            if automaticMapping {
+                store.remove(Self.automaticMappingKey)
+            } else {
+                store.set(false, for: Self.automaticMappingKey)
+            }
+        }
+    }
     var isRecording = false
 
     #if os(macOS)
@@ -503,36 +523,13 @@ final class KeyShortcuts {
 
     init() {
         assigned = store.value([String: KeyShortcut].self, for: Self.key) ?? [:]
+        automaticMapping = store.value(Bool.self, for: Self.automaticMappingKey) ?? true
+        modifierMappings = store.value([ModifierKey: ModifierKey].self, for: Self.modifierMappingsKey) ?? [:]
         mappings = Dictionary(uniqueKeysWithValues: MappingTarget.allCases.map { [store] target in
-            (target, store.value([KeyMapping].self, for: Self.mappingsKey(target)) ?? Self.defaultMappings(for: target))
+            (target, store.value([KeyMapping].self, for: Self.mappingsKey(target)) ?? [])
         })
         #if os(macOS)
         pointerRelease = store.value(UInt.self, for: Self.pointerReleaseKey).map(NSEvent.ModifierFlags.init(rawValue:)) ?? Self.defaultPointerRelease
-        #endif
-    }
-
-    // iPadOS keeps ⌘Q and ⌘H for itself in some contexts, so ⌃Q and ⌃H stand in for them on Apple remotes.
-    private static func defaultMappings(for target: MappingTarget) -> [KeyMapping] {
-        #if os(iOS)
-        switch target {
-        case .apple:
-            [
-                KeyMapping(
-                    id: UUID(uuidString: "6F1C2D3E-0A51-4C0B-9E77-3B1D7A0C5E01")!,
-                    trigger: KeyShortcut(key: "q", modifiers: .control),
-                    steps: [.key(KeyCombo(keys: ["q"], modifiers: .command))]
-                ),
-                KeyMapping(
-                    id: UUID(uuidString: "6F1C2D3E-0A51-4C0B-9E77-3B1D7A0C5E02")!,
-                    trigger: KeyShortcut(key: "h", modifiers: .control),
-                    steps: [.key(KeyCombo(keys: ["h"], modifiers: .command))]
-                ),
-            ]
-        case .pc:
-            []
-        }
-        #else
-        []
         #endif
     }
 
@@ -540,7 +537,21 @@ final class KeyShortcuts {
         #if os(macOS)
         if pointerRelease != Self.defaultPointerRelease { return true }
         #endif
-        return !assigned.isEmpty || MappingTarget.allCases.contains { mappings(for: $0) != Self.defaultMappings(for: $0) }
+        return !automaticMapping || !modifierMappings.isEmpty || !assigned.isEmpty || mappings.values.contains { !$0.isEmpty }
+    }
+
+    subscript(modifier source: ModifierKey) -> ModifierKey {
+        get { modifierMappings[source] ?? source }
+        set {
+            let previous = self[modifier: source]
+            guard previous != newValue,
+                  let other = ModifierKey.allCases.first(where: { self[modifier: $0] == newValue }) else { return }
+            var updated = modifierMappings
+            updated[source] = newValue
+            updated[other] = previous
+            modifierMappings = updated.filter { $0.key != $0.value }
+            store.set(modifierMappings, for: Self.modifierMappingsKey)
+        }
     }
 
     func shortcut(for action: ShortcutAction) -> KeyShortcut? {
@@ -549,7 +560,7 @@ final class KeyShortcuts {
 
     func action(using shortcut: KeyShortcut) -> ShortcutAction? {
         let assigned = assigned
-        return ShortcutAction.allCases.first { assigned[$0.rawValue] == shortcut }
+        return ShortcutAction.allCases.first { $0.isOffered && assigned[$0.rawValue] == shortcut }
     }
 
     func set(_ shortcut: KeyShortcut?, for action: ShortcutAction) {
@@ -590,10 +601,13 @@ final class KeyShortcuts {
     }
 
     func restoreDefaults() {
+        automaticMapping = true
+        modifierMappings = [:]
+        store.remove(Self.modifierMappingsKey)
         assigned = [:]
         store.remove(Self.key)
         for target in MappingTarget.allCases {
-            mappings[target] = Self.defaultMappings(for: target)
+            mappings[target] = []
             store.remove(Self.mappingsKey(target))
         }
         #if os(macOS)
@@ -631,8 +645,6 @@ final class KeyShortcuts {
         ("b", .command), ("i", .command), ("u", .command), ("e", .command), ("f", .command), ("f", [.command, .alternate]),
         ("g", .command), ("g", [.command, .shift]), ("-", .command), ("=", [.command, .shift]), ("[", [.command, .shift]),
         ("]", [.command, .shift]), ("\\", [.command, .shift]), ("s", [.command, .control]),
-        // iPadOS quits or hides the app for these unless a key command claims them first.
-        ("q", .command), ("h", .command),
     ]
 
     func passthroughKeyCommands(includingAssigned: Bool) -> [UIKeyCommand] {

@@ -7,15 +7,15 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		5C0000000000000000000201 /* Libsharing.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5C0000000000000000000102 /* Libsharing.xcframework */; };
+		5C0000000000000000000201 /* Libsharing in Frameworks */ = {isa = PBXBuildFile; productRef = 5C0000000000000000000A0A /* Libsharing */; };
 		5C0000000000000000000202 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 5C0000000000000000000A02 /* GRDB */; };
 		5C0000000000000000000203 /* Atomics in Frameworks */ = {isa = PBXBuildFile; productRef = 5C0000000000000000000A04 /* Atomics */; };
 		5C0000000000000000000204 /* Perception in Frameworks */ = {isa = PBXBuildFile; productRef = 5C0000000000000000000A06 /* Perception */; };
+		5C0000000000000000000205 /* CrashReporter in Frameworks */ = {isa = PBXBuildFile; productRef = 5C0000000000000000000A08 /* CrashReporter */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		5C0000000000000000000101 /* Screen Sharing.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Screen Sharing.app"; sourceTree = BUILT_PRODUCTS_DIR; };
-		5C0000000000000000000102 /* Libsharing.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Libsharing.xcframework; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -50,10 +50,11 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				5C0000000000000000000201 /* Libsharing.xcframework in Frameworks */,
+				5C0000000000000000000201 /* Libsharing in Frameworks */,
 				5C0000000000000000000202 /* GRDB in Frameworks */,
 				5C0000000000000000000203 /* Atomics in Frameworks */,
 				5C0000000000000000000204 /* Perception in Frameworks */,
+				5C0000000000000000000205 /* CrashReporter in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -64,17 +65,8 @@
 			isa = PBXGroup;
 			children = (
 				5C0000000000000000000301 /* OpenScreenSharing */,
-				5C0000000000000000000012 /* Frameworks */,
 				5C0000000000000000000013 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		5C0000000000000000000012 /* Frameworks */ = {
-			isa = PBXGroup;
-			children = (
-				5C0000000000000000000102 /* Libsharing.xcframework */,
-			);
-			path = Frameworks;
 			sourceTree = "<group>";
 		};
 		5C0000000000000000000013 /* Products */ = {
@@ -105,9 +97,11 @@
 			);
 			name = OpenScreenSharing;
 			packageProductDependencies = (
+				5C0000000000000000000A0A /* Libsharing */,
 				5C0000000000000000000A02 /* GRDB */,
 				5C0000000000000000000A04 /* Atomics */,
 				5C0000000000000000000A06 /* Perception */,
+				5C0000000000000000000A08 /* CrashReporter */,
 			);
 			productName = OpenScreenSharing;
 			productReference = 5C0000000000000000000101 /* Screen Sharing.app */;
@@ -188,9 +182,11 @@
 			mainGroup = 5C0000000000000000000011;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				5C0000000000000000000A09 /* XCLocalSwiftPackageReference "Frameworks/Libsharing" */,
 				5C0000000000000000000A01 /* XCRemoteSwiftPackageReference "GRDB" */,
 				5C0000000000000000000A03 /* XCRemoteSwiftPackageReference "swift-atomics" */,
 				5C0000000000000000000A05 /* XCRemoteSwiftPackageReference "swift-perception" */,
+				5C0000000000000000000A07 /* XCRemoteSwiftPackageReference "plcrashreporter" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5C0000000000000000000013 /* Products */;
@@ -367,7 +363,7 @@
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -415,7 +411,7 @@
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -461,6 +457,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		5C0000000000000000000A09 /* XCLocalSwiftPackageReference "Frameworks/Libsharing" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Frameworks/Libsharing;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		5C0000000000000000000A01 /* XCRemoteSwiftPackageReference "GRDB" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -486,6 +489,14 @@
 				minimumVersion = 2.0.12;
 			};
 		};
+		5C0000000000000000000A07 /* XCRemoteSwiftPackageReference "plcrashreporter" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/microsoft/plcrashreporter.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.12.2;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -503,6 +514,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5C0000000000000000000A05 /* XCRemoteSwiftPackageReference "swift-perception" */;
 			productName = Perception;
+		};
+		5C0000000000000000000A08 /* CrashReporter */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5C0000000000000000000A07 /* XCRemoteSwiftPackageReference "plcrashreporter" */;
+			productName = CrashReporter;
+		};
+		5C0000000000000000000A0A /* Libsharing */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5C0000000000000000000A09 /* XCLocalSwiftPackageReference "Frameworks/Libsharing" */;
+			productName = Libsharing;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

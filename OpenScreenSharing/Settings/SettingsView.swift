@@ -7,51 +7,60 @@ import AppKit
 struct SettingsView: View {
     private static let sourceCode = URL(string: "https://github.com/nekohasekai/open-screen-sharing")!
 
+    private var offersPictureSettings: Bool {
+        #if os(iOS)
+        AppSettings.offersFullScreen || SessionTabs.isOffered
+        #else
+        AppSettings.offersFullScreen
+        #endif
+    }
+
     var body: some View {
-        Form {
-            Section {
-                NavigationLink {
-                    AppSettingsView()
-                } label: {
-                    Label("App", systemImage: "app")
-                }
-                #if os(iOS)
-                if AppSettings.offersFullScreen {
+        WithPerceptionTracking {
+            Form {
+                Section {
                     NavigationLink {
-                        PictureSettingsView()
+                        AppSettingsView()
                     } label: {
-                        Label("Picture", systemImage: "rectangle.inset.filled")
+                        Label("App", systemImage: "app")
+                    }
+                    if offersPictureSettings {
+                        NavigationLink {
+                            PictureSettingsView()
+                        } label: {
+                            Label("Picture", systemImage: "rectangle.inset.filled")
+                        }
+                    }
+                    NavigationLink {
+                        KeyboardView()
+                    } label: {
+                        Label("Keyboard", systemImage: "keyboard")
+                    }
+                    NavigationLink {
+                        QuickInputView()
+                    } label: {
+                        Label("Quick Input", systemImage: "text.insert")
+                    }
+                    NavigationLink {
+                        ControlSettingsView()
+                    } label: {
+                        Label("Control", systemImage: "slider.horizontal.3")
                     }
                 }
-                #endif
-                NavigationLink {
-                    KeyboardView()
-                } label: {
-                    Label("Keyboard", systemImage: "keyboard")
-                }
-                NavigationLink {
-                    QuickInputView()
-                } label: {
-                    Label("Quick Input", systemImage: "text.insert")
-                }
-                NavigationLink {
-                    ControlSettingsView()
-                } label: {
-                    Label("Control", systemImage: "slider.horizontal.3")
+                CrashReportSection()
+                Section("About") {
+                    Link(destination: Self.sourceCode) {
+                        Label("Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    .formRowButtonStyleCompat()
                 }
             }
-            Section("About") {
-                Link(destination: Self.sourceCode) {
-                    Label("Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
-                }
-                .formRowButtonStyleCompat()
-            }
+            #if os(macOS)
+            .formStyle(.grouped)
+            .unboundedFormWidth()
+            #endif
+            .navigationTitle("Settings")
         }
-        #if os(macOS)
-        .formStyle(.grouped)
-        .unboundedFormWidth()
-        #endif
-        .navigationTitle("Settings")
     }
 }
 
@@ -94,39 +103,55 @@ private struct ControlSettingsView: View {
     }
 }
 
-#if os(iOS)
 private struct PictureSettingsView: View {
     private let settings = AppSettings.shared
 
     var body: some View {
         WithPerceptionTracking {
             Form {
-                Section {
-                    Toggle(isOn: Binding(get: { settings.pictureFillsScreen }, set: { settings.pictureFillsScreen = $0 })) {
-                        Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                } header: {
-                    Text("Behavior")
-                } footer: {
-                    Text(
-                        "Extends the picture to the edges of the screen, where parts of it may be hidden by the rounded corners or the camera. When the pointer moves into a hidden part, that part is also shown nearby."
-                    )
-                }
-                if UIDevice.current.userInterfaceIdiom == .phone {
+                if AppSettings.offersFullScreen {
                     Section {
-                        Toggle(isOn: Binding(get: { settings.rotatesWithDevice }, set: { settings.rotatesWithDevice = $0 })) {
-                            Label("Rotate with Device", systemImage: "rotate.right")
+                        Toggle(isOn: Binding(get: { settings.pictureFillsScreen }, set: { settings.pictureFillsScreen = $0 })) {
+                            Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                    } header: {
+                        Text("Behavior")
+                    } footer: {
+                        #if os(iOS)
+                        Text(
+                            "Extends the picture to the edges of the screen, where parts of it may be hidden by the rounded corners or the camera. When the pointer moves into a hidden part, that part is also shown nearby."
+                        )
+                        #else
+                        Text(
+                            "Extends the full-screen picture around the MacBook notch. Revealing the system menu bar requires moving the pointer to the top of the notch area."
+                        )
+                        #endif
+                    }
+                }
+                #if os(iOS)
+                if SessionTabs.isOffered {
+                    Section {
+                        Toggle(isOn: Binding(get: { settings.usesTabBar }, set: { settings.usesTabBar = $0 })) {
+                            Label("Tab Bar", systemImage: "rectangle.topthird.inset.filled")
+                        }
+                    } header: {
+                        if !AppSettings.offersFullScreen {
+                            Text("Behavior")
                         }
                     } footer: {
-                        Text("Lets the session turn to portrait or landscape with the device, fitting the picture to the screen width in portrait.")
+                        Text("Keeps several connections open as tabs in a bar at the top of the screen, which also holds the toolbar.")
                     }
                 }
+                #endif
             }
+            #if os(macOS)
+            .formStyle(.grouped)
+            .unboundedFormWidth()
+            #endif
             .navigationTitle("Picture")
         }
     }
 }
-#endif
 
 private struct AppSettingsView: View {
     @State private var language = AppLanguage.selected
@@ -159,8 +184,8 @@ private struct AppSettingsView: View {
                     let actions = [AlertState.Action(label: String(localized: "OK"), role: .cancel, isDefault: true) {}]
                     #endif
                     alert = AlertState(
-                        title: String(localized: "Restart Required"),
-                        message: String(localized: "The new language takes effect after you restart the app."),
+                        title: String(localized: "Language Changed"),
+                        message: String(localized: "Takes effect after you restart the app."),
                         actions: actions
                     )
                 }
@@ -239,7 +264,7 @@ private struct AppSettingsView: View {
         do {
             try await Task.detached(priority: .userInitiated) { try AppDirectory.clearCaches() }.value
         } catch {
-            alert = AlertState(String(localized: "Couldn’t Clear the Cache"), error: error)
+            alert = AlertState(String(localized: "Clearing Cache Failed"), error: error)
         }
         cacheSize = await Task.detached(priority: .utility) { AppDirectory.cacheSize() }.value
     }
@@ -253,7 +278,7 @@ private struct AppSettingsView: View {
                 _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
                 NSApp.terminate(nil)
             } catch {
-                alert = AlertState(String(localized: "Couldn’t Restart the App"), error: error)
+                alert = AlertState(String(localized: "Restart Failed"), error: error)
             }
         }
     }

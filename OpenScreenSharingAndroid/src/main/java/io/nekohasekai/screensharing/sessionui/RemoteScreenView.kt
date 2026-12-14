@@ -99,6 +99,7 @@ class RemoteScreenView(context: Context, val controller: SessionController) : Fr
             override fun geometryDidChange() {
                 inputDelegate.geometryDidChange()
                 controller.letterbox = measureLetterbox()
+                controller.screenObstructions = windowTracker.obstructions
                 controller.debugInfoObstructions = windowTracker.obstructions.takeIf { windowTracker.fillsScreen }
             }
         }
@@ -317,6 +318,7 @@ fun RemoteScreen(controller: SessionController, modifier: Modifier = Modifier, o
             update = { view ->
                 val tracker = view.windowTracker
                 tracker.setMatchesWindow(controller.wantsVirtualDisplay)
+                tracker.setFollowsDeviceOrientation(AppSettings.followsDeviceOrientation)
                 tracker.setPreferredOrientation(controller.preferredOrientation.takeIf { it != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED })
                 val fillsScreen = AppSettings.pictureFillsScreen
                 if (fillsScreen != tracker.fillsScreen) {

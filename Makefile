@@ -1,14 +1,20 @@
-SHELL := /bin/bash
+SHELL := bash
 .SHELLFLAGS := -o pipefail -c
 .SILENT:
 
 INSTALLER_SIGN_IDENTITY := 21E03A44ACC2B48753BABB3DAE9B5F9A9CFF0480
 
 lib:
-	go run ./cmd/internal/build_libsharing
+	go tool sing-ffi build --platform apple $(if $(TARGET),--target $(TARGET))
 
 lib_android:
-	go run ./cmd/internal/build_libsharing -target android
+	go tool sing-ffi build --platform android
+
+lib_windows:
+	go tool sing-ffi build --platform csharp
+
+av_windows:
+	go run ./cmd/internal/build_windows_av
 
 build_ios:
 	xcodebuild build -skipMacroValidation -scheme OpenScreenSharing -configuration Debug -destination 'generic/platform=iOS' | xcbeautify | grep -A 10 -e "Build Succeeded" -e "BUILD FAILED" -e "❌"
@@ -47,7 +53,7 @@ build_ios_ipa: lib archive_ios_ipa
 archive_ios_ipa:
 	rm -rf build/OpenScreenSharing-Sideload.xcarchive build/Payload build/OpenScreenSharing.ipa
 	xcodebuild archive -skipMacroValidation $(XCODEBUILD_FLAGS) -scheme OpenScreenSharing -configuration Release -destination 'generic/platform=iOS' -archivePath build/OpenScreenSharing-Sideload.xcarchive \
-		CODE_SIGNING_ALLOWED=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS=SIDELOAD | xcbeautify
+		CODE_SIGNING_ALLOWED=NO | xcbeautify
 	mkdir build/Payload
 	cp -R build/OpenScreenSharing-Sideload.xcarchive/Products/Applications/Screen\ Sharing.app build/Payload/
 	cd build && zip -qry OpenScreenSharing.ipa Payload
@@ -129,7 +135,48 @@ archive_android:
 strings_android:
 	go run ./cmd/internal/build_android_strings
 
+strings_windows:
+	go run ./cmd/internal/build_windows_strings
+
+WINDOWS_PROJECT := OpenScreenSharingWindows/OpenScreenSharingWindows.csproj
+WINDOWS_ARCHES := x64 arm64
+WINDOWS_BUILD_NUMBER ?= 0
+
+.PHONY: $(addprefix publish_windows_,$(WINDOWS_ARCHES)) $(addprefix build_windows_installer_,$(WINDOWS_ARCHES)) $(addprefix build_windows_portable_,$(WINDOWS_ARCHES)) $(addprefix archive_windows_,$(WINDOWS_ARCHES))
+
+build_windows:
+	dotnet build $(WINDOWS_PROJECT) -c Debug --ucr 2>&1 | grep -A 3 -e ": error " -e "Build succeeded" -e "Build FAILED"
+
+release_windows: lib_windows av_windows strings_windows archive_windows
+
+archive_windows: $(addprefix archive_windows_,$(WINDOWS_ARCHES))
+
+$(addprefix archive_windows_,$(WINDOWS_ARCHES)): archive_windows_%: publish_windows_% build_windows_installer_% build_windows_portable_%
+
+$(addprefix publish_windows_,$(WINDOWS_ARCHES)): publish_windows_%:
+	set -e; \
+	version="$${WINDOWS_VERSION:-$$(dotnet msbuild $(WINDOWS_PROJECT) -getProperty:Version | tr -d '\r')}"; \
+	rm -rf build/OpenScreenSharing-windows-$*; \
+	dotnet publish $(WINDOWS_PROJECT) -c Release -r win-$* -o build/OpenScreenSharing-windows-$* -p:Version=$$version -p:BuildNumber=$(WINDOWS_BUILD_NUMBER)
+
+$(addprefix build_windows_installer_,$(WINDOWS_ARCHES)): build_windows_installer_%:
+	set -e; \
+	version="$${WINDOWS_VERSION:-$$(dotnet msbuild $(WINDOWS_PROJECT) -getProperty:Version | tr -d '\r')}"; \
+	rm -f build/OpenScreenSharing-$*-setup.exe; \
+	makensis -V2 -DVERSION=$$version -DBUILD_NUMBER=$(WINDOWS_BUILD_NUMBER) -DARCH=$* \
+		-DSOURCE_DIR=../../build/OpenScreenSharing-windows-$* \
+		-DOUTPUT=../../build/OpenScreenSharing-$*-setup.exe \
+		OpenScreenSharingWindows/Installer/OpenScreenSharing.nsi
+
+$(addprefix build_windows_portable_,$(WINDOWS_ARCHES)): build_windows_portable_%:
+	rm -rf build/portable-$* build/OpenScreenSharing-$*-portable.zip
+	mkdir -p build/portable-$*
+	cp -R build/OpenScreenSharing-windows-$* build/portable-$*/OpenScreenSharing
+	mkdir build/portable-$*/OpenScreenSharing/data
+	"$${SYSTEMROOT:-$$SystemRoot}/System32/tar.exe" -a -cf build/OpenScreenSharing-$*-portable.zip -C build/portable-$* OpenScreenSharing
+	rm -rf build/portable-$*
+
 fmt:
 	gofumpt -l -w cmd libsharing internal
-	go run ./cmd/internal/format_xcstrings $$(find OpenScreenSharing -name '*.xcstrings') OpenScreenSharingAndroid/Localizable.xcstrings
+	go run ./cmd/internal/format_xcstrings $$(find OpenScreenSharing -name '*.xcstrings') OpenScreenSharingAndroid/Localizable.xcstrings OpenScreenSharingWindows/Localizable.xcstrings
 	./gradlew spotlessApply --console=plain -q

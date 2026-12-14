@@ -156,7 +156,13 @@ fun ComputersView(
     var dragOrder by remember { mutableStateOf<List<UUID>?>(null) }
 
     val servers = remember(computers) {
-        buildMap<ComputerAddress, RemoteProtocol> { computers.forEach { putIfAbsent(it.address, it.remoteProtocol) } }
+        buildMap<ComputerAddress, RemoteProtocol> {
+            computers.forEach { computer ->
+                computer.endpoints.forEach { endpoint ->
+                    putIfAbsent(endpoint.address, computer.remoteProtocol)
+                }
+            }
+        }
     }
     LaunchedEffect(servers) { AvailabilityMonitor.shared.update(servers) }
 
@@ -177,7 +183,7 @@ fun ComputersView(
                         try {
                             ComputerStore.delete(computer.id)
                         } catch (error: Exception) {
-                            alert = AlertState.failure(App.instance.getString(R.string.home_couldnt_delete, computer.displayName), error)
+                            alert = AlertState.failure(App.instance.getString(R.string.home_delete_failed), error)
                         }
                     },
                     AlertState.Action(App.instance.getString(R.string.cancel), AlertState.Role.Cancel) {},
@@ -253,10 +259,12 @@ fun ComputersView(
                     ) {
                         itemsIndexed(shown, key = { _, computer -> computer.id }) { index, computer ->
                             ReorderableItem(reorderState, key = computer.id) { isDragging ->
+                                val itemMenu = menu?.takeIf { it.id == computer.id }
+                                val lifted = isDragging && itemMenu == null
                                 ComputerListRow(
                                     computer,
                                     shape = MaterialTheme.shapes.medium.run {
-                                        if (isDragging) {
+                                        if (lifted) {
                                             this
                                         } else {
                                             val top = if (index == 0) topStart else ZeroCornerSize
@@ -264,8 +272,8 @@ fun ComputersView(
                                             copy(topStart = top, topEnd = top, bottomEnd = bottom, bottomStart = bottom)
                                         }
                                     },
-                                    isDragging = isDragging,
-                                    menu = menu?.takeIf { it.id == computer.id },
+                                    isDragging = lifted,
+                                    menu = itemMenu,
                                     setMenu = { position -> menu = position?.let { ItemMenu(computer.id, it) } },
                                     actions = actions,
                                     onDragStopped = onDragStopped,
@@ -298,10 +306,11 @@ fun ComputersView(
                 ) {
                     items(shown, key = { it.id }) { computer ->
                         ReorderableItem(reorderState, key = computer.id) { isDragging ->
-                            val scale by animateFloatAsState(if (isDragging) 1.04f else 1f, label = "drag")
+                            val itemMenu = menu?.takeIf { it.id == computer.id }
+                            val scale by animateFloatAsState(if (isDragging && itemMenu == null) 1.04f else 1f, label = "drag")
                             ComputerItem(
                                 computer,
-                                menu = menu?.takeIf { it.id == computer.id },
+                                menu = itemMenu,
                                 setMenu = { position -> menu = position?.let { ItemMenu(computer.id, it) } },
                                 actions = actions,
                                 onDragStopped = onDragStopped,
@@ -320,7 +329,7 @@ fun ComputersView(
                                         .then(itemModifier)
                                         .padding(CardInset),
                                     thumbnail = computer.thumbnail,
-                                    availability = AvailabilityMonitor.shared.availability(computer.address),
+                                    availability = AvailabilityMonitor.shared.availability(computer),
                                     isPC = computer.remoteProtocol == RemoteProtocol.Rdp,
                                 )
                             }
@@ -391,7 +400,7 @@ private fun ReorderableCollectionItemScope.ComputerListRow(
                     detail = computer.detailText,
                     device = computer.device,
                     modifier = itemModifier,
-                    availability = AvailabilityMonitor.shared.availability(computer.address),
+                    availability = AvailabilityMonitor.shared.availability(computer),
                     isPC = computer.remoteProtocol == RemoteProtocol.Rdp,
                 )
             }

@@ -261,15 +261,6 @@ extension View {
             self
         }
     }
-    #else
-    @ViewBuilder
-    func windowToolbarFullScreenVisibilityCompat() -> some View {
-        if #available(macOS 15, *) {
-            windowToolbarFullScreenVisibility(.onHover)
-        } else {
-            self
-        }
-    }
     #endif
 
     @ViewBuilder
@@ -324,6 +315,15 @@ extension View {
             glassEffect(tint.map { Glass.regular.tint($0) } ?? .regular, in: shape)
         } else {
             background(.regularMaterial, in: shape)
+        }
+    }
+
+    @ViewBuilder
+    func containerCornerOffsetCompat(_ edges: Edge.Set) -> some View {
+        if #available(iOS 26, macOS 26, *) {
+            containerCornerOffset(edges, sizeToFit: true)
+        } else {
+            self
         }
     }
 

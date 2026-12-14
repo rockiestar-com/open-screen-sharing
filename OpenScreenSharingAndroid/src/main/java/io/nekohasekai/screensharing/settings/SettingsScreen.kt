@@ -6,11 +6,14 @@ import android.os.Build
 import android.text.format.Formatter
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Input
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Fullscreen
@@ -18,9 +21,11 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Mouse
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.Text
@@ -33,9 +38,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
@@ -105,11 +112,21 @@ fun NavGraphBuilder.settingsDestinations(navController: NavController) {
     ) {
         KeyboardView(
             navigationIcon = back,
+            onOpenModifierKeys = { navController.navigate("settings/keyboard/modifiers") },
             onOpenGroup = { navController.navigate("settings/keyboard/shortcuts/${it.name}") },
             onEditMapping = { target, id ->
                 navController.navigate(if (id == null) "settings/keyboard/mapping/new/${target.name}" else "settings/keyboard/mapping/edit/${target.name}/$id")
             },
         )
+    }
+    composable(
+        "settings/keyboard/modifiers",
+        enterTransition = slideInFromRight,
+        exitTransition = slideOutToLeft,
+        popEnterTransition = slideInFromLeft,
+        popExitTransition = slideOutToRight,
+    ) {
+        ModifierKeysView(back)
     }
     composable(
         "settings/keyboard/shortcuts/{group}",
@@ -210,6 +227,23 @@ fun NavGraphBuilder.settingsDestinations(navController: NavController) {
     ) {
         CursorStyleView(back)
     }
+    for (path in listOf("crash_reports", "crash_reports/{name}", "crash_reports/{name}/{file}")) {
+        composable(
+            "settings/$path",
+            enterTransition = slideInFromRight,
+            exitTransition = slideOutToLeft,
+            popEnterTransition = slideInFromLeft,
+            popExitTransition = slideOutToRight,
+        ) { entry ->
+            CrashReportView(
+                name = entry.arguments?.getString("name"),
+                file = entry.arguments?.getString("file"),
+                navigationIcon = back,
+                onOpen = { navController.navigate("settings/crash_reports/$it") },
+                onClose = { navController.navigateUp() },
+            )
+        }
+    }
 }
 
 @Composable
@@ -225,6 +259,17 @@ private fun SettingsScreen(navController: NavController) {
             SettingsLink(Icons.AutoMirrored.Outlined.Input, stringResource(R.string.settings_quick_input)) { navController.navigate("settings/quick_input") }
             SettingsLink(Icons.Outlined.Tune, stringResource(R.string.settings_control)) { navController.navigate("settings/control") }
         }
+        SectionHeader(stringResource(R.string.model_debug))
+        ListGroup {
+            val unread = crashReports().orEmpty().count { !it.isRead }
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.settings_crash_report)) },
+                leadingContent = { Icon(Icons.Outlined.BugReport, contentDescription = null) },
+                trailingContent = if (unread > 0) ({ Badge { Text(unread.toString()) } }) else null,
+                colors = groupItemColors(),
+                modifier = Modifier.clickable { navController.navigate("settings/crash_reports") },
+            )
+        }
         SectionHeader(stringResource(R.string.settings_about))
         ListGroup {
             ListItem(
@@ -236,7 +281,7 @@ private fun SettingsScreen(navController: NavController) {
                     try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, SOURCE_CODE.toUri()))
                     } catch (error: ActivityNotFoundException) {
-                        alert = AlertState.failure(resources.getString(R.string.settings_couldnt_open_link), error)
+                        alert = AlertState.failure(resources.getString(R.string.settings_open_link_failed), error)
                     }
                 },
             )
@@ -268,6 +313,18 @@ private fun PictureSettingsView(navigationIcon: @Composable () -> Unit) {
             )
         }
         SectionFooter(stringResource(R.string.settings_full_screen_footer))
+        if (LocalConfiguration.current.smallestScreenWidthDp < 600) {
+            Spacer(Modifier.height(8.dp))
+            ListGroup {
+                SwitchRow(
+                    stringResource(R.string.settings_dont_force_landscape),
+                    AppSettings.followsDeviceOrientation,
+                    onCheckedChange = { AppSettings.followsDeviceOrientation = it },
+                    icon = Icons.Outlined.ScreenRotation,
+                )
+            }
+            SectionFooter(stringResource(R.string.settings_dont_force_landscape_footer))
+        }
     }
 }
 
@@ -340,7 +397,7 @@ private fun AppSettingsView(navigationIcon: @Composable () -> Unit) {
                             try {
                                 withContext(Dispatchers.IO) { AppDirectory.clearCaches() }
                             } catch (error: Exception) {
-                                alert = AlertState.failure(resources.getString(R.string.settings_couldnt_clear_cache), error)
+                                alert = AlertState.failure(resources.getString(R.string.settings_clearing_cache_failed), error)
                             }
                             cacheSize = withContext(Dispatchers.IO) { AppDirectory.cacheSize() }
                         }

@@ -1,21 +1,22 @@
 import CoreGraphics
+#if os(iOS)
+import UIKit
+#endif
 
 struct LoupeSpot {
+    static let borderWidth: CGFloat = 2
+
     var source: CGRect
     var frame: CGRect
 }
 
 #if os(iOS)
-import UIKit
-
 final class PointerLoupeView: UIView {
-    static let borderWidth: CGFloat = 2
-
     init() {
         super.init(frame: .zero)
         isHidden = true
         isUserInteractionEnabled = false
-        layer.borderWidth = Self.borderWidth
+        layer.borderWidth = LoupeSpot.borderWidth
         layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor
     }
 
@@ -24,12 +25,13 @@ final class PointerLoupeView: UIView {
     }
 
     func show(content frame: CGRect) {
-        self.frame = frame.insetBy(dx: -Self.borderWidth, dy: -Self.borderWidth)
+        self.frame = frame.insetBy(dx: -LoupeSpot.borderWidth, dy: -LoupeSpot.borderWidth)
         isHidden = false
     }
 }
+#endif
 
-struct ScreenObstructions {
+struct ScreenObstructions: Equatable {
     private static let occlusionGap: CGFloat = 8
 
     var occlusions: [CGRect] = []
@@ -37,11 +39,13 @@ struct ScreenObstructions {
     var topRight: CGFloat = 0
     var bottomLeft: CGFloat = 0
     var bottomRight: CGFloat = 0
+    var areaHeight: CGFloat = 0
 
     private var corners: [(radius: CGFloat, left: Bool, top: Bool)] {
         [(topLeft, true, true), (topRight, false, true), (bottomLeft, true, false), (bottomRight, false, false)]
     }
 
+    #if os(iOS)
     func clearingCorners(_ insets: UIEdgeInsets) -> UIEdgeInsets {
         var cleared = insets
         for (radius, left, top) in corners {
@@ -56,16 +60,17 @@ struct ScreenObstructions {
         }
         return cleared
     }
+    #endif
 
     func topCornerInset(left: Bool, in area: CGRect) -> CGFloat? {
         let radius = left ? topLeft : topRight
-        let side = CGRect(x: left ? area.minX : area.midX, y: area.minY, width: area.width / 2, height: area.height)
+        let side = CGRect(x: left ? area.minX : area.midX, y: area.minY, width: area.width / 2, height: area.height / 2)
         guard radius > 0, !occlusions.contains(where: { $0.intersects(side) }) else { return nil }
         return Self.cornerInset(radius: radius)
     }
 
     func loupe(for icon: CGRect, in area: CGRect) -> LoupeSpot? {
-        let offset = Self.occlusionGap + PointerLoupeView.borderWidth
+        let offset = Self.occlusionGap + LoupeSpot.borderWidth
         for occlusion in occlusions {
             let gaps = [occlusion.minX - area.minX, area.maxX - occlusion.maxX, occlusion.minY - area.minY, area.maxY - occlusion.maxY]
             var source = occlusion
@@ -96,8 +101,18 @@ struct ScreenObstructions {
             guard Self.hides(radius: radius, horizontal: horizontal, vertical: vertical) else { continue }
             let source = CGRect(
                 x: left ? area.minX : area.maxX - radius, y: top ? area.minY : area.maxY - radius, width: radius, height: radius)
-            let inset = Self.cornerInset(radius: radius) + PointerLoupeView.borderWidth
-            return LoupeSpot(source: source, frame: source.offsetBy(dx: left ? inset : -inset, dy: top ? inset : -inset))
+            let inset = Self.cornerInset(radius: radius) + LoupeSpot.borderWidth
+            var frame = source.offsetBy(dx: left ? inset : -inset, dy: top ? inset : -inset)
+            for occlusion in occlusions where frame.insetBy(dx: -offset, dy: -offset).intersects(occlusion) {
+                let shiftedX = left ? occlusion.maxX + offset : occlusion.minX - offset - frame.width
+                let shiftedY = top ? occlusion.maxY + offset : occlusion.minY - offset - frame.height
+                if abs(shiftedX - frame.minX) <= abs(shiftedY - frame.minY) {
+                    frame.origin.x = shiftedX
+                } else {
+                    frame.origin.y = shiftedY
+                }
+            }
+            return LoupeSpot(source: source, frame: frame)
         }
         return nil
     }
@@ -110,4 +125,3 @@ struct ScreenObstructions {
         radius * (1 - 1 / 2.squareRoot())
     }
 }
-#endif

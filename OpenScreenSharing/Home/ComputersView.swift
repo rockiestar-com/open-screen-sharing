@@ -1,4 +1,3 @@
-import Network
 import Perception
 import SwiftUI
 
@@ -9,7 +8,6 @@ struct ComputersView: View {
     let newConnection: () -> Void
 
     @Environment(AvailabilityMonitor.self) private var availabilityMonitor
-    @Environment(NearbyBrowser.self) private var nearby
     private let store = ComputerStore.shared
     private let settings = AppSettings.shared
     @State private var computerToDelete: Computer?
@@ -30,14 +28,6 @@ struct ComputersView: View {
     private static let cardSpacing: CGFloat = 20
     private static let rowSpacing: CGFloat = 24
     private static let gridPadding: CGFloat = 12
-
-    private var orderedComputers: [Computer] {
-        let computers = store.computers
-        let positions = Dictionary(settings.computerOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-        return computers.enumerated()
-            .sorted { (positions[$0.element.id] ?? .max, $0.offset) < (positions[$1.element.id] ?? .max, $1.offset) }
-            .map(\.element)
-    }
 
     var body: some View {
         WithPerceptionTracking {
@@ -74,38 +64,20 @@ struct ComputersView: View {
                 }
                 .alert($alert)
                 .onChangeCompat(
-                    of: Dictionary(store.computers.map { ($0.address, $0.remoteProtocol) }, uniquingKeysWith: { first, _ in first }), initial: true
+                    of: Dictionary(
+                        store.computers.flatMap { computer in computer.endpoints.map { ($0.address, computer.remoteProtocol) } },
+                        uniquingKeysWith: { first, _ in first }
+                    ),
+                    initial: true
                 ) { servers in
                     availabilityMonitor.update(servers: servers)
                 }
-                .onChangeCompat(of: nearby.computers, initial: true) { found in
-                    adoptBonjourAddresses(found)
-                }
-        }
-    }
-
-    /// Saved connections switch to the Bonjour host name once Bonjour finds them and keep the LAN IPv4 as a fallback.
-    private func adoptBonjourAddresses(_ found: [NearbyComputer]) {
-        guard !found.isEmpty else { return }
-        for computer in store.computers {
-            guard let match = nearby.computer(matching: computer.address, remoteProtocol: computer.remoteProtocol),
-                let hostName = match.hostName
-            else { continue }
-            let isIPLiteral = IPv4Address(computer.host) != nil || IPv6Address(computer.host) != nil
-            let host = isIPLiteral ? hostName : computer.host
-            let lanAddress = match.lanAddress ?? (IPv4Address(computer.host) != nil ? computer.host : computer.lanAddress)
-            guard host != computer.host || lanAddress != computer.lanAddress else { continue }
-            do {
-                try store.setNetworkAddress(host: host, lanAddress: lanAddress, for: computer.id)
-            } catch {
-                alert = AlertState(String(localized: "Couldn’t Save “\(computer.displayName)”"), error: error)
-            }
         }
     }
 
     @ViewBuilder
     private var content: some View {
-        let shown = orderedComputers
+        let shown = store.orderedComputers
         if shown.isEmpty {
             ContentUnavailableViewCompat {
                 Label("No Connections", systemImage: "desktopcomputer")
@@ -167,20 +139,21 @@ struct ComputersView: View {
                 LazyVGrid(columns: gridColumns, alignment: .leading, spacing: Self.rowSpacing) { cards }
                     .padding(.horizontal, margin)
                     .padding(.vertical, Self.gridPadding)
+                    .frame(maxWidth: .infinity, minHeight: max(0, visibleSize.height), alignment: .topLeading)
+                    .background {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                selection = []
+                                focusedLayout = .grid
+                            }
+                    }
             }
             .onChangeCompat(of: selection) { selection in
                 if let id = selection.first {
                     proxy.scrollTo(id)
                 }
             }
-        }
-        .background {
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    selection = []
-                    focusedLayout = .grid
-                }
         }
         .focusable(interactions: .edit)
         .focused($focusedLayout, equals: .grid)
@@ -197,14 +170,14 @@ struct ComputersView: View {
     }
 
     private func move(from source: IndexSet, to destination: Int) {
-        var shown = orderedComputers
+        var shown = store.orderedComputers
         shown.move(fromOffsets: source, toOffset: destination)
         settings.computerOrder = shown.map(\.id)
     }
 
     @available(iOS 27, macOS 27, *)
     private func move(_ difference: ReorderDifference<UUID, ReorderableSingleCollectionIdentifier>) {
-        var shown = orderedComputers
+        var shown = store.orderedComputers
         let moved = shown.filter { difference.sources.contains($0.id) }
         shown.removeAll { difference.sources.contains($0.id) }
         let index = switch difference.destination.position {
@@ -254,7 +227,7 @@ struct ComputersView: View {
         } label: {
             ComputerCard(
                 name: computer.displayName, detail: computer.detailText(in: locale), device: computer.device,
-                thumbnail: computer.thumbnail, availability: availabilityMonitor.availability(of: computer.address))
+                thumbnail: computer.thumbnail, availability: availabilityMonitor.availability(of: computer))
         }
         .buttonStyle(.plain)
         .hoverEffectDisabledCompat()
@@ -268,7 +241,7 @@ struct ComputersView: View {
         } label: {
             ComputerRow(
                 name: computer.displayName, detail: computer.detailText(in: locale), device: computer.device,
-                availability: availabilityMonitor.availability(of: computer.address))
+                availability: availabilityMonitor.availability(of: computer))
         }
         .foregroundStyle(.primary)
         .contextMenu { menu(computer) }
@@ -282,7 +255,7 @@ struct ComputersView: View {
     private func card(_ computer: Computer) -> some View {
         ComputerCard(
             name: computer.displayName, detail: computer.detailText, device: computer.device,
-            thumbnail: computer.thumbnail, availability: availabilityMonitor.availability(of: computer.address),
+            thumbnail: computer.thumbnail, availability: availabilityMonitor.availability(of: computer),
             isSelected: selection.contains(computer.id))
         .onGeometryChangeCompat(for: CGFloat.self, of: { $0.size.height - $0.size.width / ComputerCard.aspectRatio }) { cardLabelHeight = $0 }
         .onTapGesture(count: 2) { connect(SessionRoute(computer: computer)) }
@@ -298,7 +271,7 @@ struct ComputersView: View {
     private func row(_ computer: Computer) -> some View {
         ComputerRow(
             name: computer.displayName, detail: computer.detailText, device: computer.device,
-            availability: availabilityMonitor.availability(of: computer.address))
+            availability: availabilityMonitor.availability(of: computer))
     }
 
     private func selectedComputer(in ids: Set<Computer.ID>) -> Computer? {
@@ -311,7 +284,7 @@ struct ComputersView: View {
     }
 
     private func moveSelection(_ direction: MoveCommandDirection) {
-        let shown = orderedComputers
+        let shown = store.orderedComputers
         guard let first = shown.first else { return }
         guard let current = shown.firstIndex(where: { selection.contains($0.id) }) else {
             selection = [first.id]
@@ -370,7 +343,7 @@ struct ComputersView: View {
         do {
             try ComputerStore.shared.delete(computer.id)
         } catch {
-            alert = AlertState(String(localized: "Couldn’t Delete “\(name)”"), error: error)
+            alert = AlertState(String(localized: "Delete Failed"), error: error)
         }
     }
 }

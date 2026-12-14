@@ -84,7 +84,9 @@ enum SessionCommand: String, CaseIterable, Identifiable {
         #if os(iOS)
         case .keyboard, .nativeTouch: true
         #else
-        case .keyboard, .nativeTouch: false
+        case .keyboard: false
+        case .nativeTouch:
+            if #available(macOS 27, *) { NSScreen.screens.contains { $0.touchCapabilities.contains(.multiTouch) } } else { false }
         #endif
         }
     }
@@ -107,7 +109,7 @@ enum SessionCommand: String, CaseIterable, Identifiable {
                 && controller.networkSupportsHDR
         case .observe: return offers(.control) && offers(.observe)
         case .keyboard, .quickInput: return offers(.control)
-        case .nativeTouch: return capabilities.contains(.touch)
+        case .nativeTouch: return capabilities.contains(.touch) && !controller.automaticallyUsesNativeTouch
         #if os(iOS)
         case .pointerLock: return offers(.control) && PointerLock.hasMouse
         #else
@@ -236,9 +238,6 @@ struct SessionCommandView: View {
         case .keyboard:
             Button {
                 controller.toggleKeyboard()
-                if style == .barItem, controller.isToolbarVisible {
-                    controller.toggleToolbar()
-                }
             } label: {
                 Label(
                     controller.isKeyboardVisible ? "Hide Keyboard" : "Show Keyboard",
@@ -298,13 +297,28 @@ struct BarToggleStyle: ToggleStyle {
     }
 }
 
+private struct BarItemSelection: ViewModifier {
+    let isSelected: Bool
+
+    @Environment(\.sessionBarStyle) private var style
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .background {
+                if isSelected {
+                    switch style {
+                    case .glass, .accessory: Circle().fill(Color.accentColor).padding(3)
+                    case .flat: SessionBarStyle.flatItemShape.fill(Color.accentColor)
+                    }
+                }
+            }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
 extension View {
     func barItemSelected(_ isSelected: Bool) -> some View {
-        background {
-            if isSelected {
-                Circle().fill(Color.accentColor).padding(3)
-            }
-        }
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        modifier(BarItemSelection(isSelected: isSelected))
     }
 }

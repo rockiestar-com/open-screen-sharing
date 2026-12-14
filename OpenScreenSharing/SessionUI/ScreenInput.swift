@@ -22,8 +22,6 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
     private var pointerInteraction: UIPointerInteraction!
     private var drag: ScreenDrag!
     private var drop: ScreenDrop!
-    private var secondaryTapGesture: UITapGestureRecognizer!
-    private var twoFingerPanGesture: UIPanGestureRecognizer!
     private var pinchGesture: UIPinchGestureRecognizer!
     private var rotationGesture: UIRotationGestureRecognizer!
 
@@ -35,15 +33,16 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
     }
     private var holdTask: Task<Void, Never>?
     private var nativeTouches: [UITouch: Int64] = [:]
+    private var nativeTap: (start: CGPoint, time: TimeInterval)?
     private var nextNativeTouchID: Int64 = 0
 
     private var pointerTouches: Set<UITouch> = []
     private var lockedButtons: PointerButtons = []
     private var handleTouch: UITouch?
-    private var toolbarTouches: Set<UITouch> = []
     private let systemPointerHover = UIHoverGestureRecognizer()
     private let windowTouches = TouchObserver(target: nil, action: nil)
     private var systemPointerLocation: CGPoint?
+    private var suppressedHoverLocation: CGPoint?
     private var systemPointerOverPicture = false {
         didSet {
             if systemPointerOverPicture != oldValue { view.setNeedsRender() }
@@ -82,7 +81,7 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
         self.view = view
         self.controller = controller
         super.init()
-        installGestures()
+        installGestures(on: view)
         drag = ScreenDrag(view: view, controller: controller, input: self)
         drop = ScreenDrop(view: view, controller: controller, drag: drag)
         pointerInteraction = UIPointerInteraction(delegate: self)
@@ -103,36 +102,37 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
     }
 
 
-    private func installGestures() {
-        secondaryTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleSecondaryTap(_:)))
+    func installGestures(on surface: UIView) {
+        let secondaryTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleSecondaryTap(_:)))
         secondaryTapGesture.numberOfTouchesRequired = 2
         secondaryTapGesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
 
-        twoFingerPanGesture = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
+        let twoFingerPanGesture = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
         twoFingerPanGesture.minimumNumberOfTouches = 2
         twoFingerPanGesture.maximumNumberOfTouches = 2
         twoFingerPanGesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
 
-        pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        rotationGesture = UIRotationGestureRecognizer(target: self, action: #selector(handleRotation(_:)))
+        var recognizers: [UIGestureRecognizer] = [secondaryTapGesture, twoFingerPanGesture]
+        if surface === view {
+            pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+            rotationGesture = UIRotationGestureRecognizer(target: self, action: #selector(handleRotation(_:)))
 
-        let scrollGesture = UIPanGestureRecognizer(target: self, action: #selector(handleHardwareScroll(_:)))
-        scrollGesture.allowedScrollTypesMask = .continuous
-        scrollGesture.allowedTouchTypes = []
+            let scrollGesture = UIPanGestureRecognizer(target: self, action: #selector(handleHardwareScroll(_:)))
+            scrollGesture.allowedScrollTypesMask = .continuous
+            scrollGesture.allowedTouchTypes = []
 
-        let wheelGesture = UIPanGestureRecognizer(target: self, action: #selector(handleWheel(_:)))
-        wheelGesture.allowedScrollTypesMask = .discrete
-        wheelGesture.allowedTouchTypes = []
+            let wheelGesture = UIPanGestureRecognizer(target: self, action: #selector(handleWheel(_:)))
+            wheelGesture.allowedScrollTypesMask = .discrete
+            wheelGesture.allowedTouchTypes = []
 
-        let hoverGesture = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+            let hoverGesture = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
 
-        let recognizers: [UIGestureRecognizer] = [
-            secondaryTapGesture, twoFingerPanGesture, pinchGesture, rotationGesture, scrollGesture, wheelGesture, hoverGesture,
-        ]
+            recognizers += [pinchGesture, rotationGesture, scrollGesture, wheelGesture, hoverGesture]
+        }
         for recognizer in recognizers {
             recognizer.delegate = self
             recognizer.delaysTouchesEnded = false
-            view.addGestureRecognizer(recognizer)
+            surface.addGestureRecognizer(recognizer)
         }
     }
 
@@ -143,13 +143,14 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if controller.isToolbarVisible || drag.isDragging, !(gestureRecognizer is UIHoverGestureRecognizer) {
+        if drag.isDragging, !(gestureRecognizer is UIHoverGestureRecognizer) {
             return false
         }
-        if controller.isZoomModeOn, gestureRecognizer.numberOfTouches > 0 || gestureRecognizer === rotationGesture {
+        let touchesScreen = gestureRecognizer.view === view && gestureRecognizer.numberOfTouches > 0
+        if controller.isZoomModeOn, touchesScreen || gestureRecognizer === rotationGesture {
             return false
         }
-        if gestureRecognizer.numberOfTouches > 0, controller.touchesNatively || !nativeTouches.isEmpty {
+        if touchesScreen, controller.touchesNatively || !nativeTouches.isEmpty {
             return false
         }
         if gestureRecognizer === pinchGesture || gestureRecognizer === rotationGesture, gestureRecognizer.numberOfTouches > 0,
@@ -160,27 +161,30 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
         if gestureRecognizer === rotationGesture {
             return gestureRecognizer.numberOfTouches == 0 && controller.sendsGesturesToMac
         }
-        if gestureRecognizer === secondaryTapGesture {
+        if gestureRecognizer is UITapGestureRecognizer {
             return controller.isControlling
         }
-        if gestureRecognizer === twoFingerPanGesture {
-            return gestureRecognizer.numberOfTouches <= 2
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            return pan.numberOfTouches <= pan.maximumNumberOfTouches
         }
         return true
     }
 
 
-    func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?, onTrackpad: Bool = false) {
         guard !drag.isDragging else { return }
         controller.stopScrollMomentum()
         view.takeKeyFocus()
+        if onTrackpad {
+            if let tap = view.lastNativeTap { controller.movePointer(to: tap) }
+            for touch in touches { fingerBegan(touch) }
+            return
+        }
         var began: [RemoteTouch] = []
         for touch in touches {
             switch touch.type {
             case .indirectPointer where isPointerLocked:
                 break
-            case _ where controller.isToolbarVisible:
-                toolbarTouches.insert(touch)
             case _ where controller.isZoomModeOn:
                 zoomTouchBegan(touch)
             case .direct, .pencil:
@@ -217,10 +221,6 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
         let native = touches.filter { nativeTouches[$0] != nil }
         liftNativeTouches(native, phase: .ended)
         for touch in touches.subtracting(native) {
-            if toolbarTouches.remove(touch) != nil {
-                if controller.isToolbarVisible { controller.toggleToolbar() }
-                continue
-            }
             if zoomTouches[touch] != nil {
                 zoomTouchEnded(touch, cancelled: false)
                 continue
@@ -229,7 +229,7 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
             case .direct, .pencil:
                 if touch === handleTouch {
                     handleTouch = nil
-                    if controller.toolbarHandleFrame?.contains(touch.location(in: nil)) == true { controller.toggleToolbar() }
+                    if controller.toolbarHandleFrame?.contains(touch.location(in: nil)) == true { controller.tapToolbarHandle() }
                 } else {
                     fingerEnded(touch, cancelled: false)
                 }
@@ -243,7 +243,6 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
         let native = touches.filter { nativeTouches[$0] != nil }
         liftNativeTouches(native, phase: .cancelled)
         for touch in touches.subtracting(native) {
-            if toolbarTouches.remove(touch) != nil { continue }
             if touch === drag.takenTouch {
                 fingers.remove(touch)
                 pointerTouches.remove(touch)
@@ -269,12 +268,26 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
 
 
     private func nativeTouch(_ touch: UITouch, phase: TouchPhase) -> RemoteTouch {
-        RemoteTouch(id: nativeTouches[touch] ?? 0, phase: phase, location: view.imagePoint(for: touch.location(in: view)))
+        let location = touch.location(in: view)
+        if phase == .began {
+            nativeTap = nativeTouches.count == 1 ? (location, touch.timestamp) : nil
+        } else if let tap = nativeTap,
+            touch.timestamp - tap.time > Self.tapDuration || hypot(location.x - tap.start.x, location.y - tap.start.y) > Self.tapSlop
+        {
+            nativeTap = nil
+        }
+        return RemoteTouch(id: nativeTouches[touch] ?? 0, phase: phase, location: view.imagePoint(for: location))
     }
 
     private func liftNativeTouches(_ touches: Set<UITouch>, phase: TouchPhase) {
-        controller.sendTouches(touches.map { nativeTouch($0, phase: phase) })
+        guard !touches.isEmpty else { return }
+        let lifted = touches.map { nativeTouch($0, phase: phase) }
+        controller.sendTouches(lifted)
         for touch in touches { nativeTouches[touch] = nil }
+        if phase == .ended, nativeTap != nil, controller.touchesNatively, let tap = lifted.first {
+            view.lastNativeTap = tap.location
+        }
+        nativeTap = nil
     }
 
 
@@ -641,8 +654,9 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
         guard !isPointerLocked, !controller.isZoomModeOn else { return }
         switch gesture.state {
         case .began, .changed:
+            guard !isSuppressedHover(gesture) else { return }
             let location = gesture.location(in: view)
-            if !controller.isToolbarVisible, view.imageRect.insetBy(dx: -40, dy: -40).contains(location) {
+            if view.imageRect.insetBy(dx: -40, dy: -40).contains(location) {
                 controller.movePointer(to: view.imagePoint(for: location))
             }
         default:
@@ -683,7 +697,7 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
 
 
     private var isPointerLocked: Bool {
-        PointerLock.isLocked(view.window?.windowScene)
+        !controller.sceneInBackground && PointerLock.isLocked(view.window?.windowScene)
     }
 
     func lockedMouseMoved(by counts: CGPoint) {
@@ -724,37 +738,75 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
         }
         if isPointerLocked, let systemPointerLocation {
             self.systemPointerLocation = nil
+            controller.updateSystemPointerHover(nil)
             controller.movePointer(to: view.imagePoint(for: view.convert(systemPointerLocation, from: nil)))
             view.keepPointerVisible()
+        } else if isPointerLocked {
+            controller.updateSystemPointerHover(nil)
         }
         pointerInteraction.invalidate()
     }
 
+    private func isSuppressedHover(_ gesture: UIHoverGestureRecognizer) -> Bool {
+        if #available(iOS 16.1, *), gesture.zOffset > 0 {
+            suppressedHoverLocation = nil
+            return false
+        }
+        let location = gesture.location(in: nil)
+        if let suppressedHoverLocation,
+            hypot(location.x - suppressedHoverLocation.x, location.y - suppressedHoverLocation.y) < 1
+        {
+            return true
+        }
+        suppressedHoverLocation = nil
+        return false
+    }
+
     @objc private func trackSystemPointer(_ gesture: UIHoverGestureRecognizer) {
-        guard !isPointerLocked, gesture.state == .began || gesture.state == .changed else { return }
-        systemPointerLocation = gesture.location(in: nil)
-        controller.lastSystemPointerLocation = systemPointerLocation
-        let overPicture = view.imageRect.contains(gesture.location(in: view))
-        controller.isSystemPointerOverPicture = overPicture
-        var fromPointer = true
-        if #available(iOS 16.1, *) { fromPointer = gesture.zOffset == 0 }
-        systemPointerOverPicture = overPicture && fromPointer
+        guard !isPointerLocked else {
+            controller.updateSystemPointerHover(nil)
+            return
+        }
+        switch gesture.state {
+        case .began, .changed:
+            guard !isSuppressedHover(gesture) else { return }
+            let location = gesture.location(in: nil)
+            systemPointerLocation = location
+            controller.lastSystemPointerLocation = location
+            let overPicture = view.imageRect.contains(gesture.location(in: view))
+            controller.isSystemPointerOverPicture = overPicture
+            var fromPointer = true
+            if #available(iOS 16.1, *) { fromPointer = gesture.zOffset == 0 }
+            systemPointerOverPicture = overPicture && fromPointer
+            controller.updateSystemPointerHover(fromPointer ? location : nil)
+        default:
+            controller.updateSystemPointerHover(nil)
+        }
     }
 
     private func windowTouchBegan(_ touch: UITouch) {
         if touch.type != .indirectPointer {
+            if let location = systemPointerLocation ?? controller.lastSystemPointerLocation {
+                suppressedHoverLocation = location
+            }
+            if systemPointerOverPicture, controller.touchesNatively {
+                controller.hidePointerForTouch()
+            }
             systemPointerLocation = nil
             systemPointerOverPicture = false
-        } else if !isPointerLocked {
-            systemPointerLocation = touch.location(in: nil)
-            controller.lastSystemPointerLocation = systemPointerLocation
+            controller.updateSystemPointerHover(nil)
+        } else {
+            suppressedHoverLocation = nil
+            if !isPointerLocked {
+                systemPointerLocation = touch.location(in: nil)
+                controller.lastSystemPointerLocation = systemPointerLocation
+            }
         }
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, regionFor request: UIPointerRegionRequest, defaultRegion: UIPointerRegion) -> UIPointerRegion? {
-        let inside = !controller.isToolbarVisible && view.imageRect.contains(request.location)
-        let identifier = !inside ? "letterbox" : controller.isZoomModeOn ? "zoom" : "screen"
-        return UIPointerRegion(rect: inside ? view.imageRect : view.bounds, identifier: identifier as NSString)
+        guard view.imageRect.contains(request.location) else { return nil }
+        return UIPointerRegion(rect: view.imageRect, identifier: (controller.isZoomModeOn ? "zoom" : "screen") as NSString)
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
@@ -772,7 +824,7 @@ final class ScreenInput: NSObject, UIGestureRecognizerDelegate, UIPointerInterac
             pointerInteraction.invalidate()
         }
         return pointerCursor != nil && systemPointerOverPicture && !isPointerLocked && controller.isControlling
-            && !controller.isToolbarVisible && !controller.isZoomModeOn
+            && !controller.isZoomModeOn
     }
 
     func localPointer(for shape: CursorShape?, scale: CGFloat) -> CursorShape? {

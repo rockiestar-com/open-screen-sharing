@@ -68,6 +68,7 @@ type Handler interface {
 	RemoteDragChanged(drag *RemoteDrag)
 	DropDestinationReceived(id uint32, path string)
 	SystemCommandsChanged(commands []SystemCommand)
+	Accessibility(feature, message, replyTo uint32, data []byte)
 	ChooseSession(request SessionRequest) (SessionChoice, error)
 }
 
@@ -167,25 +168,15 @@ func Dial(ctx context.Context, options Options, handler Handler) (*Client, error
 		writerDone:      make(chan struct{}),
 	}
 	handler.StateChanged(StateConnecting)
-	conn, err := dial(ctx, options)
-	if err != nil {
-		cancelLifetime(err)
-		return nil, err
-	}
-	client.conn = conn
-	stop := context.AfterFunc(ctx, func() {
-		conn.Close()
+	err := connect(ctx, &client.options, logger, func(h *handshake) error {
+		client.conn = h.conn
+		return client.setup(h)
 	})
-	err = client.setup(ctx)
-	if !stop() {
-		err = E.Errors(ctx.Err(), err)
-	}
 	if err != nil {
 		cancelLifetime(err)
 		if client.outbox != nil {
 			client.outbox.Abort(err)
 		}
-		conn.Close()
 		client.abandonMedia()
 		return nil, err
 	}
@@ -205,9 +196,7 @@ func (c *Client) abandonMedia() {
 	}
 }
 
-func (c *Client) setup(ctx context.Context) error {
-	c.stream = newStream(c.conn)
-	h := &handshake{ctx: ctx, conn: c.conn, stream: c.stream, options: &c.options, logger: c.logger}
+func (c *Client) setup(h *handshake) error {
 	err := h.negotiateVersion()
 	if err != nil {
 		return err
@@ -227,6 +216,8 @@ func (c *Client) setup(ctx context.Context) error {
 		return err
 	}
 	c.info = h.info
+	c.stream = h.stream
+	c.writer = h.writer
 	copy(c.wrapKey[:], h.wrapKey)
 	_, err = c.resizeLocked(c.info.Width, c.info.Height)
 	if err != nil {
@@ -239,7 +230,6 @@ func (c *Client) setup(ctx context.Context) error {
 		}
 	}
 	c.outbox = outbox.New()
-	c.writer = outbox.NewWriter(c.conn)
 	if c.info.Dialect == DialectApple {
 		err = c.startApple()
 	} else {
@@ -486,6 +476,10 @@ const (
 )
 
 func (c *Client) Close() error {
+	return c.CloseWith(nil)
+}
+
+func (c *Client) CloseWith(last []byte) error {
 	c.closeOnce.Do(func() {
 		c.finishPaste()
 		fileCopy := c.FileCopy()
@@ -506,6 +500,9 @@ func (c *Client) Close() error {
 		}
 		if err := c.SetMediaStream(false); err != nil {
 			c.logger.Debug("stop media stream while closing", "error", err)
+		}
+		if last != nil {
+			_ = c.send(last)
 		}
 		c.mediaLifecycle.Lock()
 		c.closed.Store(true)
