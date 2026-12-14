@@ -5,7 +5,6 @@ import UIKit
 struct RemoteScreenView: UIViewRepresentable {
     let controller: SessionController
     let matchesWindow: Bool
-    let turnsLandscape: Bool
     let preferredOrientation: UIInterfaceOrientationMask?
     let fillsScreen: Bool
     let rotatesWithDevice: Bool
@@ -14,7 +13,6 @@ struct RemoteScreenView: UIViewRepresentable {
     init(controller: SessionController) {
         self.controller = controller
         matchesWindow = controller.wantsVirtualDisplay
-        turnsLandscape = controller.platform != .iOS
         preferredOrientation = controller.preferredOrientation
         fillsScreen = AppSettings.shared.pictureFillsScreen
         rotatesWithDevice = AppSettings.shared.rotatesWithDevice
@@ -27,7 +25,6 @@ struct RemoteScreenView: UIViewRepresentable {
 
     func updateUIView(_ view: RemoteScreenUIView, context: Context) {
         view.windowTracker.setMatchesWindow(matchesWindow)
-        view.windowTracker.setTurnsLandscape(turnsLandscape)
         view.windowTracker.setPreferredOrientation(preferredOrientation)
         view.windowTracker.setFillsScreen(fillsScreen)
         view.windowTracker.setRotatesWithDevice(rotatesWithDevice)
@@ -156,7 +153,7 @@ final class RemoteScreenUIView: UIView, RemoteScreen {
 
     func drawnCursor(_ shape: CursorShape?, visible: Bool, scale: CGFloat) -> (shape: CursorShape, shownBySystem: Bool)? {
         let shownBySystem = input.showsCursorAsPointer(shape, visible: visible, scale: scale)
-        guard !controller.hidesPointerForTouch, let cursor = input.localPointer(for: shape, scale: scale) ?? shape else { return nil }
+        guard let cursor = input.localPointer(for: shape, scale: scale) ?? shape else { return nil }
         return (cursor, shownBySystem)
     }
 
