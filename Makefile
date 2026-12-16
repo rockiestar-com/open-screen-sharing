@@ -2,7 +2,7 @@ SHELL := bash
 .SHELLFLAGS := -o pipefail -c
 .SILENT:
 
-INSTALLER_SIGN_IDENTITY := 21E03A44ACC2B48753BABB3DAE9B5F9A9CFF0480
+INSTALLER_SIGN_IDENTITY ?= Developer ID Installer: RockieStar Inc. (DH5UQL44AR)
 
 lib:
 	go tool sing-ffi build --platform apple $(if $(TARGET),--target $(TARGET))
@@ -22,10 +22,11 @@ build_ios:
 DEV_DEVICE ?= 00008103-001E15990C0B001E
 DEV_APP_NAME ?= OSS Dev
 DEV_APP_ICON ?= DevIcon
+DEV_VERSION ?= 1.1.0
 
 install_dev_ios:
 	xcodebuild build -skipMacroValidation -allowProvisioningUpdates -scheme OpenScreenSharing -configuration Debug -destination 'id=$(DEV_DEVICE)' -derivedDataPath build/dd \
-		DEVELOPMENT_TEAM=DH5UQL44AR PRODUCT_BUNDLE_IDENTIFIER=com.rockiestar.screensharing CODE_SIGN_STYLE=Automatic \
+		DEVELOPMENT_TEAM=DH5UQL44AR PRODUCT_BUNDLE_IDENTIFIER=com.rockiestar.screensharing CODE_SIGN_STYLE=Automatic MARKETING_VERSION=$(DEV_VERSION) \
 		ASSETCATALOG_COMPILER_APPICON_NAME=$(DEV_APP_ICON) INFOPLIST_KEY_CFBundleDisplayName="$(DEV_APP_NAME)" EXCLUDED_SOURCE_FILE_NAMES=InfoPlist.xcstrings | xcbeautify | grep -A 10 -e "Build Succeeded" -e "BUILD FAILED" -e "❌"
 	xcrun devicectl device install app --device $(DEV_DEVICE) "build/dd/Build/Products/Debug-iphoneos/Screen Sharing.app"
 
