@@ -140,29 +140,30 @@ func publishTestflight(ctx context.Context, marketingVersion string, projectVers
 		Limit:                           1,
 	}
 	name := F.ToString(marketingVersion, " (", projectVersion, ")")
-	for {
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(buildPollInterval):
+			}
+		}
 		builds, _, err := client.Builds.ListBuilds(ctx, query)
 		if err != nil {
 			return err
 		}
 		if len(builds.Data) == 0 {
 			log.Print(name, " waiting for build upload")
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(buildPollInterval):
-			}
 			continue
 		}
 		build := builds.Data[0]
-		if *build.Attributes.ProcessingState != "VALID" {
-			log.Print(name, " waiting for process: ", *build.Attributes.ProcessingState)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(buildPollInterval):
-			}
+		state := *build.Attributes.ProcessingState
+		if state == "PROCESSING" {
+			log.Print(name, " is processing")
 			continue
+		}
+		if state != "VALID" {
+			return E.New(name, " processing state: ", state)
 		}
 		localizations, _, err := client.TestFlight.ListBetaBuildLocalizationsForBuild(ctx, build.ID, nil)
 		if err != nil {
@@ -185,14 +186,19 @@ func publishTestflight(ctx context.Context, marketingVersion string, projectVers
 		response, err := client.TestFlight.AddBuildsToBetaGroup(ctx, groupID, []string{build.ID})
 		if response != nil && (response.StatusCode == http.StatusUnprocessableEntity || response.StatusCode == http.StatusNotFound) {
 			log.Print(name, " waiting for process")
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(buildPollInterval):
-			}
 			continue
 		} else if err != nil {
 			return err
+		}
+		detail, _, err := client.TestFlight.GetBuildBetaDetailForBuild(ctx, build.ID, nil)
+		if err != nil {
+			return err
+		}
+		if attributes := detail.Data.Attributes; attributes != nil && attributes.ExternalBuildState != nil {
+			switch *attributes.ExternalBuildState {
+			case asc.ExternalBetaStateInTesting, asc.ExternalBetaStateApproved:
+				return nil
+			}
 		}
 		submissions, _, err := client.TestFlight.ListBetaAppReviewSubmissions(ctx, &asc.ListBetaAppReviewSubmissionsQuery{
 			FilterBuild: []string{build.ID},
